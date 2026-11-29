@@ -285,8 +285,7 @@ public class JsonTranslator<T> : IJsonTranslator
                 validationResult = ValidateJson(jsonResponse.Json);
                 if (validationResult.Success)
                 {
-                    validationResult.Info = MergeInfo(modelResponse.Info, repairAttempts);
-                    return validationResult;
+                    return validationResult.WithInfo(MergeInfo(modelResponse.Info, repairAttempts));
                 }
             }
             else if (jsonResponse.HasJson)

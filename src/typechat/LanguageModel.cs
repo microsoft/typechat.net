@@ -58,17 +58,18 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
     public async Task<LanguageModelResponse> CompleteWithMetadataAsync(Prompt prompt, TranslationSettings? settings = null, CancellationToken cancelToken = default)
     {
         ArgumentVerify.ThrowIfNullOrEmpty<IPromptSection>(prompt, nameof(prompt));
+        cancelToken.ThrowIfCancellationRequested();
 
         string apiToken = _config.HasTokenProvider ? await _config.ApiTokenProvider.GetAccessTokenAsync(cancelToken) : null;
         if (_useResponsesApi)
         {
             var responsesRequest = CreateResponsesRequest(prompt, settings);
-            var (responsesResponse, responsesRaw) = await _client.GetJsonResponseWithRawAsync<ResponsesRequest, ResponsesResponse>(_endPoint, responsesRequest, _config.MaxRetries, _config.MaxPauseMs, apiToken).ConfigureAwait(false);
+            var (responsesResponse, responsesRaw) = await _client.GetJsonResponseWithRawAsync<ResponsesRequest, ResponsesResponse>(_endPoint, responsesRequest, _config.MaxRetries, _config.MaxPauseMs, apiToken, cancelToken).ConfigureAwait(false);
             return new LanguageModelResponse(responsesResponse.GetText(), BuildResponsesInfo(responsesResponse, responsesRaw));
         }
 
         var request = CreateRequest(prompt, settings);
-        var (response, raw) = await _client.GetJsonResponseWithRawAsync<Request, Response>(_endPoint, request, _config.MaxRetries, _config.MaxPauseMs, apiToken).ConfigureAwait(false);
+        var (response, raw) = await _client.GetJsonResponseWithRawAsync<Request, Response>(_endPoint, request, _config.MaxRetries, _config.MaxPauseMs, apiToken, cancelToken).ConfigureAwait(false);
         return new LanguageModelResponse(response.GetText(), BuildChatInfo(response, raw));
     }
 
@@ -102,7 +103,7 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
             {
                 _endPoint = _config.Endpoint;
             }
-            else if (EndpointTargetsResponses(_config.Endpoint) && EndpointUsesAzureV1(_config.Endpoint))
+            else if (EndpointUsesAzureV1(_config.Endpoint))
             {
                 _endPoint = BuildApiEndpoint(_config.Endpoint, "/responses", "/chat/completions");
             }

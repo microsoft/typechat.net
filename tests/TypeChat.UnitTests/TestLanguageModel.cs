@@ -6,6 +6,48 @@ namespace Microsoft.TypeChat.UnitTests;
 
 public class TestLanguageModel : TypeChatTest
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PreCancelledRestCompletionDoesNotSend(bool responses)
+    {
+        var config = MockOpenAIConfig(azure: false);
+        config.UseResponsesApi = responses;
+        var handler = new MockHttpHandler(CannedResponse().Item1);
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            model.CompleteWithMetadataAsync("Hello", cancelToken: new CancellationToken(true)));
+        Assert.Equal(0, handler.RequestCount);
+    }
+
+    [Fact]
+    public async Task CancellationDuringBackoffPreventsRetry()
+    {
+        var config = MockOpenAIConfig(azure: false);
+        config.MaxPauseMs = 60_000;
+        var handler = new BackoffHandler();
+        using var cancel = new CancellationTokenSource();
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+        Task<string> request = model.CompleteAsync("Hello", cancelToken: cancel.Token);
+        await handler.FirstRequest.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, handler.Calls);
+    }
+
+    private sealed class BackoffHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource<bool> FirstRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            FirstRequest.TrySetResult(true);
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+        }
+    }
+
     [Fact]
     public async Task TestRetry()
     {
@@ -174,6 +216,8 @@ public class TestLanguageModel : TypeChatTest
     [InlineData(true, true, "https://resource.example/openai/v1/", "https://resource.example/openai/v1/responses")]
     [InlineData(true, false, "https://resource.example/openai/responses?api-version=old", "https://resource.example/openai/deployments/test-model/chat/completions?api-version=2025-04-01-preview")]
     [InlineData(true, false, "https://resource.example/openai/v1/responses", "https://resource.example/openai/v1/chat/completions")]
+    [InlineData(true, false, "https://resource.example/openai/v1/", "https://resource.example/openai/v1/chat/completions")]
+    [InlineData(true, false, "https://resource.example/openai/v1?test=1", "https://resource.example/openai/v1/chat/completions?test=1")]
     [InlineData(false, true, "https://api.example/v1/chat/completions?test=1", "https://api.example/v1/responses?test=1")]
     [InlineData(false, true, "https://api.example/v1/?test=1", "https://api.example/v1/responses?test=1")]
     [InlineData(false, false, "https://api.example/v1/responses/?test=1", "https://api.example/v1/chat/completions?test=1")]

@@ -64,6 +64,13 @@ public class Result<T>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CompletionInfo? Info { get; set; }
 
+    internal Result<T> WithInfo(CompletionInfo info)
+    {
+        var result = (Result<T>)MemberwiseClone();
+        result.Info = info;
+        return result;
+    }
+
     /// <summary>
     /// Optional unvalidated output associated with a failed result. Value remains the typed
     /// result; use Failure.Value for rejected data that does not conform to T.

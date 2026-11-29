@@ -84,6 +84,31 @@ public class TestCompletionMetadata
     private static SchemaText Schema() =>
         new SchemaText("export interface Example { Value: number; }", SchemaText.Languages.Typescript);
 
+    private sealed class ReusingValidator : IJsonTypeValidator<Example>
+    {
+        public TypeSchema Schema { get; } = new(typeof(Example), TestCompletionMetadata.Schema());
+        public Result<Example> Cached { get; } = new(new Example { Value = 42 });
+        public Result<Example> Validate(string json) => Cached;
+    }
+
+    [Fact]
+    public async Task SuccessfulValidatorResultsAreNotMutatedByLaterCalls()
+    {
+        var validator = new ReusingValidator();
+        var model = new MetadataModel(
+            new LanguageModelResponse("{}", new CompletionInfo { Model = "first" }),
+            new LanguageModelResponse("{}", new CompletionInfo { Model = "second" }));
+        var translator = new JsonTranslator<Example>(model, validator);
+
+        var first = await translator.TranslateToResultAsync("first");
+        var second = await translator.TranslateToResultAsync("second");
+
+        Assert.Equal("first", first.Info.Model);
+        Assert.Equal("second", second.Info.Model);
+        Assert.Null(validator.Cached.Info);
+        Assert.Same(validator.Cached.Value, first.Value);
+    }
+
     private static JsonTranslator<Example> Translator(ILanguageModel model, int repairs = 1) =>
         new JsonTranslator<Example>(model, Schema()) { MaxRepairAttempts = repairs };
 

@@ -54,11 +54,12 @@ internal static class HttpEx
     /// Like <see cref="GetJsonResponseAsync"/>, but also returns the raw (unparsed) JSON response body
     /// so callers can surface it (for example, on <see cref="CompletionInfo.Raw"/>).
     /// </summary>
-    internal static async Task<(TResponse Response, string Raw)> GetJsonResponseWithRawAsync<TRequest, TResponse>(this HttpClient client, string endpoint, TRequest request, int maxRetries, int retryPauseMs, string? apiToken = null)
+    internal static async Task<(TResponse Response, string Raw)> GetJsonResponseWithRawAsync<TRequest, TResponse>(this HttpClient client, string endpoint, TRequest request, int maxRetries, int retryPauseMs, string? apiToken, CancellationToken cancelToken)
     {
         int retryCount = 0;
         while (true)
         {
+            cancelToken.ThrowIfCancellationRequested();
             HttpRequestMessage httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint)
             {
                 Content = Json.ToJsonMessage(request)
@@ -69,7 +70,7 @@ internal static class HttpEx
                 {
                     httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
                 }
-                HttpResponseMessage response = await client.SendAsync(httpRequest).ConfigureAwait(false);
+                using HttpResponseMessage response = await client.SendAsync(httpRequest, cancelToken).ConfigureAwait(false);
                 if (response.StatusCode == HttpStatusCode.OK)
                 {
                     string raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
@@ -83,7 +84,7 @@ internal static class HttpEx
                 }
                 if (retryPauseMs > 0)
                 {
-                    await Task.Delay(retryPauseMs).ConfigureAwait(false);
+                    await Task.Delay(retryPauseMs, cancelToken).ConfigureAwait(false);
                 }
                 retryCount++;
             }

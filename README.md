@@ -139,6 +139,8 @@ attempts. Provider metadata is copied before repair counts are attached, and no 
 
 Only exhausted validation/repair failures become failed results. Transport errors, cancellation,
 and unexpected exceptions still propagate, with the failure context described above when available.
+The REST adapter also observes cancellation during HTTP requests and retry delays. When using an
+Azure `/openai/v1/` base URL, it selects the v1 chat or Responses route and sends the deployment name in the body.
 The original `TranslateAsync` methods keep their throwing behavior and still call the protected
 `GetResponseAsync` hook returning `Task<string>`. Subclasses customizing the new opt-in translation
 path should override `GetResponseWithMetadataAsync` instead.

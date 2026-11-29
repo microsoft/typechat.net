@@ -20,6 +20,19 @@ public class TestEndToEnd : TypeChatTest, IClassFixture<Config>
     }
 
     [SkippableFact]
+    public async Task TranslateSentiment_RestWithCompletionMetadata()
+    {
+        Skip.If(!CanRunEndToEndTest(_config));
+        using var model = new LanguageModel(_config.OpenAI);
+        var translator = new JsonTranslator<SentimentResponse>(model);
+        var result = await translator.TranslateToResultAsync("I really enjoyed the concert.");
+        Assert.True(result.Success, result.Message);
+        Assert.False(string.IsNullOrWhiteSpace(result.Value.Sentiment));
+        Assert.False(string.IsNullOrWhiteSpace(result.Info.Model));
+        Assert.True(result.Info.Usage.TotalTokens > 0);
+    }
+
+    [SkippableFact]
     public async Task TranslateSentiment_CompletionModel()
     {
         Skip.If(!CanRunEndToEndTest(_config));
