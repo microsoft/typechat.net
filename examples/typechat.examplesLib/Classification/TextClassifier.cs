@@ -42,10 +42,22 @@ public class TextClassifier : JsonTranslator<TextClassification>
     /// </summary>
     public TextClasses Classes => _classes;
 
+    protected override Prompt CreateRequestPrompt(Prompt request, IList<IPromptSection> preamble)
+    {
+        // The unmodified legacy builder needs the table as context; custom builders own their prompt.
+        if (Prompts.GetType() == typeof(JsonTranslatorPrompts))
+        {
+            preamble = new Prompt(preamble, PromptSection.FromUser(ClassificationInstructions(_classes)));
+        }
+        return base.CreateRequestPrompt(request, preamble);
+    }
+
+    private static string ClassificationInstructions(TextClasses classes) =>
+        $"Classify the user request using the following classification table:\n{Json.Stringify(classes)}\n";
+
     private sealed class ClassifierPrompts(TextClasses classes) : SchemaFirstJsonTranslatorPrompts
     {
         protected override string CreateSystemInstructions(TypeSchema schema) =>
-            base.CreateSystemInstructions(schema) +
-            $"Classify the user request using the following classification table:\n{Json.Stringify(classes)}\n";
+            base.CreateSystemInstructions(schema) + ClassificationInstructions(classes);
     }
 }

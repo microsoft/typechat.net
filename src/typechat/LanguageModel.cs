@@ -140,7 +140,8 @@ public class LanguageModel : ILanguageModel, IDisposable
             Message[] messages = new Message[prompt.Count];
             for (int i = 0; i < prompt.Count; ++i)
             {
-                messages[i] = new Message { role = prompt[i].Source, content = prompt[i].GetText() };
+                string? source = prompt[i].Source;
+                messages[i] = new Message { role = string.IsNullOrEmpty(source) ? PromptSection.Sources.User : source, content = prompt[i].GetText() };
             }
             return messages;
         }

@@ -15,6 +15,41 @@ public class TestPromptAdapters
 {
     private const string Valid = """{"count":3}""";
 
+    [Theory]
+    [InlineData(null, "user")]
+    [InlineData("", "user")]
+    [InlineData("assistant", "assistant")]
+    public async Task RestAdapterDefaultsOnlyMissingSources(string? source, string expectedRole)
+    {
+        var handler = new RecordingHttpHandler();
+        var config = new OpenAIConfig { Azure = false, ApiKey = "test", Model = "test", Endpoint = "https://example.invalid/v1/chat/completions" };
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+        var translator = new JsonTranslator<TestSchemaFirstPrompts.CountResponse>(model);
+        await translator.TranslateAsync(new Prompt { new CustomSection(source) }, null);
+
+        Assert.Equal(["system", expectedRole], handler.Roles);
+    }
+
+    private sealed record CustomSection(string? Source) : IPromptSection
+    {
+        public string GetText() => "count";
+    }
+
+    private sealed class RecordingHttpHandler : HttpMessageHandler
+    {
+        public string[] Roles { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            using var body = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync(token));
+            Roles = body.RootElement.GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("role").GetString()).ToArray();
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"choices":[{"message":{"content":"{\"count\":3}"}}]}""")
+            };
+        }
+    }
+
     [Fact]
     public async Task TextCompletionRefusesRoleLossBeforeCallingTheService()
     {

@@ -65,6 +65,24 @@ public class TestSchemaFirstExamples
     }
 
     [Fact]
+    public async Task LegacyClassifierIncludesClassDescriptionsAndWrapsTheRequestOnce()
+    {
+        var model = new RecordingModel("""{"class":"A"}""");
+        var classes = new TextClasses();
+        classes.Add("A", "appointments and bookings");
+        var classifier = new TextClassifier(model, classes) { Prompts = JsonTranslatorPrompts.Legacy };
+        var preamble = new Prompt { PromptSection.FromUser("prior context") };
+        await classifier.TranslateAsync("dentist on Monday", preamble);
+
+        var call = Assert.Single(model.Calls);
+        Assert.Equal(["user", "user", "user", "user"], call.Select(section => section.Role));
+        Assert.Equal("prior context", call[1].Text);
+        Assert.Contains("appointments and bookings", call[2].Text);
+        Assert.Equal(JsonTranslatorPrompts.RequestSection("dentist on Monday").GetText(), call[3].Text);
+        Assert.Single(preamble);
+    }
+
+    [Fact]
     public async Task CalendarSendsClockAsSystemAndUnmodifiedUserText()
     {
         const string request = " tomorrow-only? \n";

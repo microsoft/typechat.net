@@ -69,9 +69,11 @@ the execution of a generated program.
   retain the previous wrapped layout, including when delegating to the translator's base
   implementation, set `translator.Prompts = JsonTranslatorPrompts.Legacy;`. Existing
   subclasses of `JsonTranslatorPrompts` retain their full-request base implementation.
+  The example text classifier also includes the class descriptions in legacy mode.
   For programs use `programTranslator.Prompts = new ProgramTranslatorPrompts(programTranslator.ApiDef);`.
 * Use a chat adapter for schema-first translation. Custom `ILanguageModel` implementations
-  must forward the individual sections, not `prompt.ToString()`. The Semantic Kernel
+  must forward the individual sections, not `prompt.ToString()`. The built-in chat adapters
+  treat an unspecified section source as `user`. The Semantic Kernel
   `TextCompletionModel` can send only a single string: it rejects role-bearing or multi-message
   prompts unless the builder explicitly allows flattening. The legacy builders do; for a
   hand-built text prompt the opt-in is `prompt.AllowTextFlattening = true`. Textual role
