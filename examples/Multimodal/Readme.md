@@ -21,6 +21,9 @@ request.Add(new MultimodalPromptSection()
 ImageResponse response = await translator.TranslateAsync(request, null);
 ```
 
+You can also put the caption and image in separate prompt sections. Both Chat Completions
+and Responses preserve their order and use the image format expected by that endpoint.
+
 ## Requirements
 
 - A **vision capable** model such as `gpt-4o`. Set the model name in `appSettings.Development.json`.

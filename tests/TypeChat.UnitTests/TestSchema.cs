@@ -130,6 +130,8 @@ public class TestSchema : TypeChatTest
         Assert.True(lines.ContainsSubstring("LocationsByCity", "Record<string, Location>"));
         Assert.True(lines.ContainsSubstring("NamesById", "Record<string, Name>"));
         Assert.True(lines.ContainsSubstring("Buckets", "Record<string, number[]>"));
+        Assert.Contains("Rows: number[][];", schema.Schema.Text);
+        Assert.Contains("Matrices: Record<string, number[][]>;", schema.Schema.Text);
 
         // Element/value types are still exported as interfaces
         Assert.True(lines.ContainsSubstring("interface", "Name"));
@@ -191,4 +193,3 @@ public class TestSchema : TypeChatTest
         Assert.False(lines.ContainsSubstring("interface", "DateTimeOffset"));
     }
 }
-

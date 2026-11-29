@@ -41,7 +41,7 @@ public class JsonTranslatorPrompts : IJsonTranslatorPrompts
             prompt.Append(context);
         }
 
-        if (request.Count >= 1)
+        if (request.Count == 1 && (string.IsNullOrEmpty(request[0].Source) || request[0].Source == PromptSection.Sources.User))
         {
             prompt.Append(RequestSection(request[0]));
             return prompt;

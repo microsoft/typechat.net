@@ -196,6 +196,34 @@ public class TestMultimodal : TypeChatTest
     }
 
     [Fact]
+    public async Task ResponsesUsesTypedInputPartsAndCombinesAllTextOutput()
+    {
+        var config = MockOpenAIConfig(azure: false);
+        config.UseResponsesApi = true;
+        const string output = """
+            {"output":[
+              {"type":"reasoning"},
+              {"type":"message","content":[{"type":"output_text","text":"one"},{"type":"refusal"},{"type":"output_text","text":"two"}]},
+              {"type":"message","content":[{"type":"output_text","text":"three"}]}
+            ]}
+            """;
+        var handler = new MockHttpHandler(output);
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+        var request = new Prompt { new MultimodalPromptSection().AddText("caption")
+            .AddImage("https://example.invalid/logo.png", ImageDetail.High)
+            .AddImage(PromptImage.FromBytes([1, 2, 3], "image/png")) };
+
+        Assert.Equal("onetwothree", await model.CompleteAsync(request));
+        var content = ParseBody(handler)["input"]![0]!["content"]!.AsArray();
+        Assert.Equal(["input_text", "input_image", "input_image"], content.Select(part => (string)part!["type"]!));
+        Assert.Equal("caption", (string)content[0]!["text"]!);
+        Assert.Equal("https://example.invalid/logo.png", (string)content[1]!["image_url"]!);
+        Assert.Equal("high", (string)content[1]!["detail"]!);
+        Assert.Equal("data:image/png;base64,AQID", (string)content[2]!["image_url"]!);
+        Assert.Equal("auto", (string)content[2]!["detail"]!);
+    }
+
+    [Fact]
     public async Task LanguageModel_UseResponsesApiTrue_OverridesChatCompletionsEndpoint()
     {
         OpenAIConfig config = MockOpenAIConfig(azure: false); // endpoint targets /chat/completions
@@ -215,7 +243,7 @@ public class TestMultimodal : TypeChatTest
     public async Task LanguageModel_UseResponsesApiFalse_OverridesResponsesEndpoint()
     {
         OpenAIConfig config = MockOpenAIConfig(azure: false);
-        config.Endpoint = "https://api.openai.com/v1/responses";
+        config.Endpoint = "https://api.openai.com/v1/responses/?test=1";
         config.UseResponsesApi = false;
         MockHttpHandler handler = new MockHttpHandler(ChatCompletionsCanned());
         using LanguageModel model = new LanguageModel(config, null, new HttpClient(handler));
@@ -226,6 +254,23 @@ public class TestMultimodal : TypeChatTest
         JsonNode body = ParseBody(handler);
         Assert.NotNull(body["messages"]);
         Assert.Null(body["input"]);
+        Assert.Equal("https://api.openai.com/v1/chat/completions?test=1", handler.LastRequest.RequestUri.AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("/openai/v1/responses", "/openai/v1/chat/completions")]
+    [InlineData("/openai/responses", "/openai/deployments/test-model/chat/completions")]
+    public async Task DisablingResponsesOnAzureSelectsTheMatchingChatRoute(string endpoint, string expectedPath)
+    {
+        var config = MockOpenAIConfig(azure: true);
+        config.Endpoint = "https://example.invalid" + endpoint;
+        config.UseResponsesApi = false;
+        config.Model = "test-model";
+        var handler = new MockHttpHandler(ChatCompletionsCanned());
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+        await model.CompleteAsync("caption");
+        Assert.Equal(expectedPath, handler.LastRequest.RequestUri.AbsolutePath);
+        Assert.NotNull(ParseBody(handler)["messages"]);
     }
 
     [Fact]
@@ -296,6 +341,24 @@ public class TestMultimodal : TypeChatTest
     {
         IPromptSection section = JsonTranslatorPrompts.RequestSection(PromptSection.FromUser("hello"));
         Assert.IsType<PromptSection>(section);
+    }
+
+    [Fact]
+    public async Task TranslatorPreservesCaptionAndImageInSeparateSections()
+    {
+        var handler = new MockHttpHandler(TranslatorCanned());
+        using var model = new LanguageModel(MockOpenAIConfig(azure: false), client: new HttpClient(handler));
+        var translator = new JsonTranslator<ImageDescription>(model);
+        var request = new Prompt { PromptSection.FromUser("caption only"),
+            new MultimodalPromptSection().AddImage("https://example.invalid/logo.png") };
+        await translator.TranslateAsync(request, null);
+
+        var messages = ParseBody(handler)["messages"]!.AsArray();
+        var caption = Assert.Single(messages.Where(m => m!["content"]!.GetValueKind() == JsonValueKind.String &&
+            (string)m["content"]! == "caption only"));
+        var image = messages[messages.IndexOf(caption) + 1]!;
+        Assert.Equal("user", (string)image["role"]!);
+        Assert.Equal("https://example.invalid/logo.png", (string)image["content"]![0]!["image_url"]!["url"]!);
     }
 
     [Fact]

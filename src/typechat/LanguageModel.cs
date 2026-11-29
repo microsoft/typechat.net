@@ -65,7 +65,7 @@ public class LanguageModel : ILanguageModel, IDisposable
     private Request CreateRequest(Prompt prompt, TranslationSettings? settings = null)
     {
         var request = Request.Create(prompt, settings ?? s_defaultSettings);
-        if (!_config.Azure)
+        if (!_config.Azure || EndpointUsesAzureV1(_endPoint))
         {
             request.model = _model.Name;
         }
@@ -94,10 +94,19 @@ public class LanguageModel : ILanguageModel, IDisposable
                 // A fully qualified chat/completions endpoint was supplied - use it as-is.
                 _endPoint = _config.Endpoint;
             }
+            else if (EndpointUsesAzureV1(_config.Endpoint))
+            {
+                _endPoint = BuildApiEndpoint(_config.Endpoint, "/responses", "/chat/completions");
+            }
             else
             {
                 string path = $"openai/deployments/{_model.Name}/chat/completions?api-version={_config.ApiVersion}";
-                _endPoint = new Uri(new Uri(_config.Endpoint), path).AbsoluteUri;
+                Uri baseUri = new Uri(_config.Endpoint);
+                if (EndpointTargetsResponses(_config.Endpoint))
+                {
+                    baseUri = new Uri(baseUri.GetLeftPart(UriPartial.Authority));
+                }
+                _endPoint = new Uri(baseUri, path).AbsoluteUri;
             }
             if (!_config.HasTokenProvider)
             {
@@ -106,8 +115,16 @@ public class LanguageModel : ILanguageModel, IDisposable
         }
         else
         {
-            bool wantResponses = _config.UseResponsesApi ?? EndpointTargetsResponses(_config.Endpoint);
-            _endPoint = wantResponses ? BuildResponsesEndpoint(_config.Endpoint) : _config.Endpoint;
+            bool endpointTargetsResponses = EndpointTargetsResponses(_config.Endpoint);
+            bool wantResponses = _config.UseResponsesApi ?? endpointTargetsResponses;
+            if (!wantResponses && endpointTargetsResponses)
+            {
+                _endPoint = BuildApiEndpoint(_config.Endpoint, "/responses", "/chat/completions");
+            }
+            else
+            {
+                _endPoint = wantResponses ? BuildResponsesEndpoint(_config.Endpoint) : _config.Endpoint;
+            }
             _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _config.ApiKey);
             if (!string.IsNullOrEmpty(_config.Organization))
             {
@@ -132,6 +149,10 @@ public class LanguageModel : ILanguageModel, IDisposable
         {
             return endpoint;
         }
+        if (EndpointUsesAzureV1(endpoint))
+        {
+            return BuildResponsesEndpoint(endpoint);
+        }
         Uri authority = new Uri(new Uri(endpoint).GetLeftPart(UriPartial.Authority));
         string path = string.IsNullOrEmpty(apiVersion) ? "openai/responses" : $"openai/responses?api-version={apiVersion}";
         return new Uri(authority, path).AbsoluteUri;
@@ -147,13 +168,25 @@ public class LanguageModel : ILanguageModel, IDisposable
         {
             return endpoint;
         }
-        const string chatCompletions = "chat/completions";
-        int index = endpoint.IndexOf(chatCompletions, StringComparison.OrdinalIgnoreCase);
-        if (index >= 0)
+        return BuildApiEndpoint(endpoint, "/chat/completions", "/responses");
+    }
+
+    private static string BuildApiEndpoint(string endpoint, string oldPath, string newPath)
+    {
+        int suffixIndex = endpoint.IndexOfAny(new[] { '?', '#' });
+        string path = (suffixIndex >= 0 ? endpoint.Substring(0, suffixIndex) : endpoint).TrimEnd('/');
+        if (path.EndsWith(oldPath, StringComparison.OrdinalIgnoreCase))
         {
-            return endpoint.Substring(0, index) + "responses" + endpoint.Substring(index + chatCompletions.Length);
+            path = path.Substring(0, path.Length - oldPath.Length);
         }
-        return endpoint.TrimEnd('/') + "/responses";
+        return path + newPath + (suffixIndex >= 0 ? endpoint.Substring(suffixIndex) : string.Empty);
+    }
+
+    private static bool EndpointUsesAzureV1(string endpoint)
+    {
+        return Uri.TryCreate(endpoint, UriKind.Absolute, out Uri uri) &&
+            (uri.AbsolutePath.TrimEnd('/').Equals("/openai/v1", StringComparison.OrdinalIgnoreCase) ||
+             uri.AbsolutePath.StartsWith("/openai/v1/", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -225,32 +258,32 @@ public class LanguageModel : ILanguageModel, IDisposable
         public string role { get; set; }
         public object content { get; set; }
 
-        public static Message[] Create(Prompt prompt)
+        public static Message[] Create(Prompt prompt, bool responses = false)
         {
             Message[] messages = new Message[prompt.Count];
             for (int i = 0; i < prompt.Count; ++i)
             {
-                messages[i] = Create(prompt[i]);
+                IPromptSection section = prompt[i];
+                string? source = section.Source;
+                messages[i] = new Message
+                {
+                    role = string.IsNullOrEmpty(source) ? PromptSection.Sources.User : source,
+                    content = CreateContent(section, responses)
+                };
             }
             return messages;
         }
 
-        public static Message Create(IPromptSection section)
-        {
-            return new Message { role = section.Source, content = CreateContent(section) };
-        }
-
-        private static object CreateContent(IPromptSection section)
+        private static object CreateContent(IPromptSection section, bool responses)
         {
             if (section is IMultimodalPromptSection multimodal && HasImages(multimodal))
             {
                 IReadOnlyList<PromptContentPart> parts = multimodal.ContentParts;
-                ContentPart[] content = new ContentPart[parts.Count];
-                for (int i = 0; i < parts.Count; ++i)
+                if (responses)
                 {
-                    content[i] = ContentPart.Create(parts[i]);
+                    return parts.Select(ResponsesContentPart.Create).ToArray();
                 }
-                return content;
+                return parts.Select(ContentPart.Create).ToArray();
             }
             return section.GetText();
         }
@@ -295,7 +328,7 @@ public class LanguageModel : ILanguageModel, IDisposable
         }
 
         // Auto is the service default, so it is omitted from the wire format.
-        private static string? DetailToString(ImageDetail detail)
+        public static string? DetailToString(ImageDetail detail)
         {
             switch (detail)
             {
@@ -313,6 +346,27 @@ public class LanguageModel : ILanguageModel, IDisposable
     {
         public string url { get; set; }
         public string? detail { get; set; }
+    }
+
+    private struct ResponsesContentPart
+    {
+        public string type { get; set; }
+        public string? text { get; set; }
+        public string? image_url { get; set; }
+        public string? detail { get; set; }
+
+        public static ResponsesContentPart Create(PromptContentPart part)
+        {
+            if (part.IsImage)
+            {
+                PromptImage image = part.Image!;
+                return new ResponsesContentPart
+                {
+                    type = "input_image", image_url = image.Url, detail = ContentPart.DetailToString(image.Detail) ?? "auto"
+                };
+            }
+            return new ResponsesContentPart { type = "input_text", text = part.Text ?? string.Empty };
+        }
     }
 
     private struct ResponseChoice
@@ -340,7 +394,7 @@ public class LanguageModel : ILanguageModel, IDisposable
             return new ResponsesRequest
             {
                 model = model,
-                input = Message.Create(prompt),
+                input = Message.Create(prompt, responses: true),
                 temperature = (settings.Temperature > 0) ? settings.Temperature : 0,
                 max_output_tokens = (settings.MaxTokens > 0) ? settings.MaxTokens : null
             };
@@ -355,6 +409,7 @@ public class LanguageModel : ILanguageModel, IDisposable
 
         public string GetText()
         {
+            StringBuilder text = new StringBuilder();
             if (output is not null)
             {
                 for (int i = 0; i < output.Length; ++i)
@@ -369,12 +424,12 @@ public class LanguageModel : ILanguageModel, IDisposable
                         OutputContent content = item.content[j];
                         if (string.Equals(content.type, "output_text", StringComparison.Ordinal) && content.text is not null)
                         {
-                            return content.text;
+                            text.Append(content.text);
                         }
                     }
                 }
             }
-            return string.Empty;
+            return text.ToString();
         }
     }
 

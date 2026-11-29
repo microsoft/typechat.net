@@ -27,12 +27,14 @@ public class TestMultimodalEndToEnd : TypeChatTest, IClassFixture<Config>
         _config = config;
     }
 
-    [SkippableFact]
-    public async Task DescribeMicrosoftLogo_FromFile()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DescribeMicrosoftLogo_FromFile(bool responsesApi)
     {
         Skip.If(!CanRunEndToEndTest(_config));
 
-        LogoInfo info = await DescribeImage(PromptImage.FromFile(LogoImagePath, "image/png", ImageDetail.High));
+        LogoInfo info = await DescribeImage(PromptImage.FromFile(LogoImagePath, "image/png", ImageDetail.High), responsesApi);
 
         Assert.NotNull(info);
         WriteLine($"Brand='{info.Brand}' ContainsText={info.ContainsText} Colors=[{string.Join(", ", info.Colors ?? Array.Empty<string>())}]");
@@ -60,15 +62,16 @@ public class TestMultimodalEndToEnd : TypeChatTest, IClassFixture<Config>
         WriteLine($"[Responses API] Sentiment='{response.Sentiment}'");
     }
 
-    private async Task<LogoInfo> DescribeImage(PromptImage image)
+    private async Task<LogoInfo> DescribeImage(PromptImage image, bool responsesApi)
     {
-        LanguageModel model = new LanguageModel(VisionConfig(_config.OpenAI));
+        var config = responsesApi ? ResponsesConfig(_config.OpenAI) : VisionConfig(_config.OpenAI);
+        config.UseResponsesApi = responsesApi;
+        using LanguageModel model = new LanguageModel(config);
         JsonTranslator<LogoInfo> translator = new JsonTranslator<LogoInfo>(model);
 
         Prompt request = new Prompt();
-        request.Add(new MultimodalPromptSection()
-            .AddText("Describe the following image.")
-            .AddImage(image));
+        request.Append("Describe the following image.");
+        request.Add(new MultimodalPromptSection().AddImage(image));
 
         return await translator.TranslateAsync(request, null);
     }
