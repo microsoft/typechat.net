@@ -19,4 +19,4 @@ Read about API Keys in the [Project README](../../README.md)
   The deployment must support vision on both routes; the test selects the Azure API version for each.
 - `TranslateSentiment_ResponsesApi` exercises the `/responses` route. The api-version is set to a
   Responses-capable value automatically; the configured resource/deployment must support the
-  Responses API. 
+  Responses API.
