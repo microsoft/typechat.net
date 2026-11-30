@@ -41,14 +41,24 @@ public class JsonTranslatorPrompts : IJsonTranslatorPrompts
             prompt.Append(context);
         }
 
-        if (request.Count >= 1)
+        if (request.Count == 1 && (string.IsNullOrEmpty(request[0].Source) || request[0].Source == PromptSection.Sources.User))
         {
-            prompt += RequestSection(request[0].GetText());
+            prompt.Append(RequestSection(request[0]));
             return prompt;
         }
 
-        prompt.AppendInstruction("USER REQUEST:");
-        prompt.Append(request);
+        prompt.AppendInstruction("USER REQUEST (user text parts are encoded as JSON strings):");
+        foreach (IPromptSection section in request)
+        {
+            if (string.IsNullOrEmpty(section.Source) || section.Source == PromptSection.Sources.User)
+            {
+                prompt.Append(EncodeUserSection(section));
+            }
+            else
+            {
+                prompt.Append(section);
+            }
+        }
         prompt += "The following is USER REQUEST translated into a JSON object with 2 spaces of indentation and no properties with the value undefined:\n";
         return prompt;
     }
@@ -75,6 +85,59 @@ public class JsonTranslatorPrompts : IJsonTranslatorPrompts
         requestSection += $"{Json.Stringify(request, false)}\n";
         requestSection += "The following is the user request translated into a JSON object with 2 spaces of indentation and no properties with the value undefined:\n";
         return requestSection;
+    }
+
+    /// <summary>
+    /// Wrap a user request section for the model. When the request carries images (a multimodal
+    /// section), the images are preserved so that vision capable models receive them. Otherwise this
+    /// behaves exactly like <see cref="RequestSection(string)"/>.
+    /// </summary>
+    /// <param name="request">the user request section</param>
+    /// <returns>a prompt section to send to the model</returns>
+    public static IPromptSection RequestSection(IPromptSection request)
+    {
+        ArgumentVerify.ThrowIfNull(request, nameof(request));
+        if (request is IMultimodalPromptSection multimodal && HasImages(multimodal))
+        {
+            MultimodalPromptSection section = new MultimodalPromptSection(request.Source);
+            section.AddText("The following is a user request whose text parts are encoded as JSON strings:");
+            IReadOnlyList<PromptContentPart> parts = multimodal.ContentParts;
+            for (int i = 0; i < parts.Count; ++i)
+            {
+                section.Add(parts[i].IsText ? PromptContentPart.FromText(Json.Stringify(parts[i].Text, false)) : parts[i]);
+            }
+            section.AddText("The following is the user request translated into a JSON object with 2 spaces of indentation and no properties with the value undefined:\n");
+            return section;
+        }
+        return RequestSection(request.GetText());
+    }
+
+    private static IPromptSection EncodeUserSection(IPromptSection request)
+    {
+        if (request is IMultimodalPromptSection multimodal && HasImages(multimodal))
+        {
+            MultimodalPromptSection section = new MultimodalPromptSection(
+                string.IsNullOrEmpty(request.Source) ? PromptSection.Sources.User : request.Source);
+            foreach (PromptContentPart part in multimodal.ContentParts)
+            {
+                section.Add(part.IsText ? PromptContentPart.FromText(Json.Stringify(part.Text, false)) : part);
+            }
+            return section;
+        }
+        return PromptSection.FromUser(Json.Stringify(request.GetText(), false));
+    }
+
+    private static bool HasImages(IMultimodalPromptSection section)
+    {
+        IReadOnlyList<PromptContentPart> parts = section.ContentParts;
+        for (int i = 0; i < parts.Count; ++i)
+        {
+            if (parts[i].IsImage)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static string RepairPrompt(string validationError)

@@ -96,11 +96,13 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
             bool wantResponses = _config.UseResponsesApi ?? EndpointTargetsResponses(_config.Endpoint);
             if (wantResponses)
             {
-                // Route to the Responses API regardless of how the endpoint is written.
+                // Route to the Responses API regardless of how the endpoint is written (base url,
+                // a chat/completions url, or an explicit /responses url).
                 _endPoint = BuildAzureResponsesEndpoint(_config.Endpoint, _config.ApiVersion);
             }
             else if (_config.Endpoint.IndexOf(@"chat/completions", StringComparison.OrdinalIgnoreCase) >= 0)
             {
+                // A fully qualified chat/completions endpoint was supplied - use it as-is.
                 _endPoint = _config.Endpoint;
             }
             else if (EndpointUsesAzureV1(_config.Endpoint))
@@ -246,7 +248,7 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
     private struct Response
     {
         public string? model { get; set; }
-        public Choice[] choices { get; set; }
+        public ResponseChoice[] choices { get; set; }
         public Usage? usage { get; set; }
 
         public string GetText()
@@ -260,26 +262,55 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         }
     }
 
+    // A request message. 'content' is either a string (text only) or an array of
+    // ContentPart (multimodal). System.Text.Json serializes the object by its runtime type.
     private struct Message
     {
         public string role { get; set; }
-        public string content { get; set; }
+        public object content { get; set; }
 
-        public static Message[] Create(Prompt prompt)
+        public static Message[] Create(Prompt prompt, bool responses = false)
         {
             Message[] messages = new Message[prompt.Count];
             for (int i = 0; i < prompt.Count; ++i)
             {
-                messages[i] = new Message { role = prompt[i].Source, content = prompt[i].GetText() };
+                IPromptSection section = prompt[i];
+                string? source = section.Source;
+                messages[i] = new Message
+                {
+                    role = string.IsNullOrEmpty(source) ? PromptSection.Sources.User : source,
+                    content = CreateContent(section, responses)
+                };
             }
             return messages;
         }
-    }
 
-    private struct Choice
-    {
-        public Message message { get; set; }
-        public string? finish_reason { get; set; }
+        private static object CreateContent(IPromptSection section, bool responses)
+        {
+            if (section is IMultimodalPromptSection multimodal && HasImages(multimodal))
+            {
+                IReadOnlyList<PromptContentPart> parts = multimodal.ContentParts;
+                if (responses)
+                {
+                    return parts.Select(ResponsesContentPart.Create).ToArray();
+                }
+                return parts.Select(ContentPart.Create).ToArray();
+            }
+            return section.GetText();
+        }
+
+        private static bool HasImages(IMultimodalPromptSection section)
+        {
+            IReadOnlyList<PromptContentPart> parts = section.ContentParts;
+            for (int i = 0; i < parts.Count; ++i)
+            {
+                if (parts[i].IsImage)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     private struct Usage
@@ -297,6 +328,87 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         public int? reasoning_tokens { get; set; }
     }
 
+    // A single content part for a Chat Completions multimodal message.
+    private struct ContentPart
+    {
+        public string type { get; set; }
+        public string? text { get; set; }
+        public ImageUrl? image_url { get; set; }
+
+        public static ContentPart Create(PromptContentPart part)
+        {
+            if (part.IsImage)
+            {
+                PromptImage image = part.Image!;
+                return new ContentPart
+                {
+                    type = "image_url",
+                    image_url = new ImageUrl
+                    {
+                        url = image.Url,
+                        detail = DetailToString(image.Detail)
+                    }
+                };
+            }
+            return new ContentPart { type = "text", text = part.Text ?? string.Empty };
+        }
+
+        // Auto is the service default, so it is omitted from the wire format.
+        public static string? DetailToString(ImageDetail detail)
+        {
+            switch (detail)
+            {
+                case ImageDetail.Low:
+                    return "low";
+                case ImageDetail.High:
+                    return "high";
+                default:
+                    return null;
+            }
+        }
+    }
+
+    private struct ImageUrl
+    {
+        public string url { get; set; }
+        public string? detail { get; set; }
+    }
+
+    private struct ResponsesContentPart
+    {
+        public string type { get; set; }
+        public string? text { get; set; }
+        public string? image_url { get; set; }
+        public string? detail { get; set; }
+
+        public static ResponsesContentPart Create(PromptContentPart part)
+        {
+            if (part.IsImage)
+            {
+                PromptImage image = part.Image!;
+                return new ResponsesContentPart
+                {
+                    type = "input_image", image_url = image.Url, detail = ContentPart.DetailToString(image.Detail) ?? "auto"
+                };
+            }
+            return new ResponsesContentPart { type = "input_text", text = part.Text ?? string.Empty };
+        }
+    }
+
+    private struct ResponseChoice
+    {
+        public ResponseMessage message { get; set; }
+        public string? finish_reason { get; set; }
+    }
+
+    private struct ResponseMessage
+    {
+        public string role { get; set; }
+        public string content { get; set; }
+    }
+
+    // Request for the OpenAI Responses API. Uses 'input' (array of messages) instead of 'messages',
+    // and 'max_output_tokens' instead of 'max_tokens'.
     private struct ResponsesRequest
     {
         public string? model { get; set; }
@@ -309,7 +421,7 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
             return new ResponsesRequest
             {
                 model = model,
-                input = Message.Create(prompt),
+                input = Message.Create(prompt, responses: true),
                 temperature = (settings.Temperature > 0) ? settings.Temperature : 0,
                 max_output_tokens = (settings.MaxTokens > 0) ? settings.MaxTokens : null
             };

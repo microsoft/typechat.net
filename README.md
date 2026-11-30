@@ -31,6 +31,8 @@ TypeChat uses language models to translate user intent into JSON that conforms t
 TypeChat provides:
 * Json translation, validation, repair and deserialization.
 * Extensibility: interfaces for customizing schemas, validators and prompts.
+* **Multimodal prompts**: send images (by url or local file) alongside text using `MultimodalPromptSection`, so vision capable models (e.g. gpt-4o) can translate what they *see* into strongly typed objects.
+* **OpenAI Responses API**: `LanguageModel` supports both the Chat Completions and Responses APIs. The Responses API is auto-selected when the endpoint path ends with `/responses`, or set `OpenAIConfig.UseResponsesApi`.
 * Schema export: classes to generate schema for the .NET Type you want to translate to. Exported schema includes dependencies and base classes. The exported schema is specified using **Typescript**, which can concisely express schema for JSON objects. 
   * Support for common scenarios shown in TypeChat examples. When you encounter limitations (such as how generics are currently exported), you can supply schema text, such as Typescript authored by hand.  
   * Helper attributes for Vocabularies and Comments. Vocabularies are string tables that constrain the values that can be assigned to string properties. Dynamic loading of vocabularies enables scenarios where they vary at runtime.
@@ -206,6 +208,13 @@ so the projects use its SDK-provided implementation rather than overriding it wi
 For [CVE-2026-62900](https://github.com/advisories/GHSA-23fw-v26w-5fgq), use a fixed .NET 8 SDK
 (8.0.130 or 8.0.424, or later servicing releases), or a patched .NET 9/10 SDK.
 
+Package versions are managed centrally in [Directory.Packages.props](./Directory.Packages.props).
+Use stable releases where available; the published Microsoft.TypeChat packages are preview-only.
+Microsoft.CodeAnalysis.CSharp stays on 5.0.0 so its transitive analyzers remain compatible with the .NET 8 SDK used in CI.
+The legacy .NET Framework test project retains compatible test-tool versions through `VersionOverride`.
+Restore audits both direct and transitive dependencies. To check for known vulnerabilities explicitly, run
+`dotnet list TypeChat.sln package --vulnerable --include-transitive`.
+
 ## Nuget Packages
 
 * Microsoft.Typechat [![](https://img.shields.io/nuget/dt/Microsoft.TypeChat.svg?label=downloads&color=007edf&logo=nuget)](https://www.nuget.org/packages/Microsoft.TypeChat)
@@ -242,6 +251,9 @@ The following examples demonstrate how to use JsonTranslator, Schemas and Vocabu
 * [Calendar](./examples/Calendar): Transform language into calendar actions
 * [Restaurant](./examples/Restaurant): Order processing at a pizza restaurant
 
+### Multimodal (images)
+* [Multimodal](./examples/Multimodal): Send an image to a vision capable model and translate what it sees into a strongly typed object. Requires a vision model such as gpt-4o.
+
 ### Hierarchical schemas
 * [MultiSchema](./examples/MultiSchema): dynamically route user intent to other 'sub-apps'
 * [SchemaHierarchy](./examples/SchemaHierarchy): A Json Translator than uses multiple child JsonTranslators. For each user request, it picks the semantically ***nearest*** child translator and routes the input to it. 
@@ -265,6 +277,7 @@ To use TypeChat.net or run the examples, you need **either**:
 * Go to the **[examples](./examples)** folder in the solution
 * Make a copy of the [appSettings.json](./examples/appSettings.json) file and name it **appSettings.Development.json**. Ensure it is in the same folder as appSettings.json
 * appSettings.Development.json is a local development only override of the settings in appSettings.json and is **never** checked in.
+* When no local override exists, builds copy the default settings into each project's output directory instead of creating a shared development settings file.
 * Add your **Api Key** to **appSettings.Development.json**.
   * To use Azure identity: use the well-known key **"identity"**. The code will use access tokens returned by the default Azure credentials: [DefaultAzureCredential](https://learn.microsoft.com/en-us/dotnet/api/azure.identity.defaultazurecredential?view=azure-dotnet). You can provide these using **az login**. 
 
