@@ -359,7 +359,7 @@ public class TestMultimodal : TypeChatTest
         Assert.Equal("user", (string)messages[1]!["role"]!);
         var parts = messages[1]!["content"]!.AsArray();
         Assert.Contains("user request", (string)parts[0]!["text"]!);
-        Assert.Equal("caption", (string)parts[1]!["text"]!);
+        Assert.Equal("caption", Json.Parse<string>((string)parts[1]!["text"]!));
         Assert.Equal("https://example.invalid/logo.png", (string)parts[2]!["image_url"]!["url"]!);
     }
 

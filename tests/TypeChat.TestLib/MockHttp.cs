@@ -21,7 +21,7 @@ public class MockHttpHandler : HttpMessageHandler
 
     public int RequestCount { get; set; } = 0;
     public HttpRequestMessage? LastRequest { get; set; }
-    public string? LastRequestBody { get; set; }
+    public string? LastRequestBody { get; private set; }
 
     public void Clear()
     {
@@ -30,22 +30,11 @@ public class MockHttpHandler : HttpMessageHandler
         LastRequestBody = null;
     }
 
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         LastRequest = request;
+        LastRequestBody = request.Content is null ? null : await request.Content.ReadAsStringAsync().ConfigureAwait(false);
         RequestCount++;
-        // Capture the request body now: the caller disposes the request (and its content) after this
-        // returns. The content may already be disposed on retry attempts (the caller reuses it), so guard.
-        if (request.Content is not null)
-        {
-            try
-            {
-                LastRequestBody = request.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-        }
         HttpResponseMessage response = Response;
         if (response is null)
         {
@@ -60,7 +49,7 @@ public class MockHttpHandler : HttpMessageHandler
             }
         }
 
-        return Task.FromResult(response);
+        return response;
     }
 
     public static MockHttpHandler ErrorResponder(int statusCode)

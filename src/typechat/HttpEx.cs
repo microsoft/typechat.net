@@ -50,6 +50,52 @@ internal static class HttpEx
         return default;
     }
 
+    /// <summary>
+    /// Like <see cref="GetJsonResponseAsync"/>, but also returns the raw (unparsed) JSON response body
+    /// so callers can surface it (for example, on <see cref="CompletionInfo.Raw"/>).
+    /// </summary>
+    internal static async Task<(TResponse Response, string Raw)> GetJsonResponseWithRawAsync<TRequest, TResponse>(this HttpClient client, string endpoint, TRequest request, int maxRetries, int retryPauseMs, string? apiToken, CancellationToken cancelToken)
+    {
+        int retryCount = 0;
+        while (true)
+        {
+            cancelToken.ThrowIfCancellationRequested();
+            HttpRequestMessage httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = Json.ToJsonMessage(request)
+            };
+            try
+            {
+                if (!string.IsNullOrEmpty(apiToken))
+                {
+                    httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+                }
+                using HttpResponseMessage response = await client.SendAsync(httpRequest, cancelToken).ConfigureAwait(false);
+                if (response.StatusCode == HttpStatusCode.OK)
+                {
+                    string raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    return (Json.Parse<TResponse>(raw), raw);
+                }
+                if (!response.StatusCode.IsTransientError() || retryCount >= maxRetries)
+                {
+                    // Let HttpClient throw an exception
+                    response.EnsureSuccessStatusCode();
+                    break;
+                }
+                if (retryPauseMs > 0)
+                {
+                    await Task.Delay(retryPauseMs, cancelToken).ConfigureAwait(false);
+                }
+                retryCount++;
+            }
+            finally
+            {
+                httpRequest.Dispose();
+            }
+        }
+        return default;
+    }
+
     internal static bool IsTransientError(this HttpStatusCode status)
     {
         switch (status)

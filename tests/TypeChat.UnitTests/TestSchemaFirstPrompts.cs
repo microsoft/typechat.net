@@ -92,7 +92,7 @@ public class TestSchemaFirstPrompts
         Assert.Equal(Current, repair[1].Text);
         Assert.Equal(Invalid, repair[2].Text);
         Assert.False(string.IsNullOrEmpty(diagnostic));
-        Assert.Contains(diagnostic, repair[3].Text);
+        Assert.Contains(Json.Stringify(diagnostic, false), repair[3].Text);
         Assert.DoesNotContain("not-a-number", repair[0].Text);
         Assert.DoesNotContain(diagnostic, repair[0].Text);
     }
