@@ -13,6 +13,7 @@ public class LanguageModel : ILanguageModel, IDisposable
     private readonly ModelInfo _model;
     private HttpClient _client;
     private string _endPoint;
+    private bool _useResponsesApi;
 
     /// <summary>
     /// Create an OpenAILanguageModel object using the given OpenAIConfig
@@ -48,8 +49,15 @@ public class LanguageModel : ILanguageModel, IDisposable
     {
         ArgumentVerify.ThrowIfNullOrEmpty<IPromptSection>(prompt, nameof(prompt));
 
-        var request = CreateRequest(prompt, settings);
         string apiToken = _config.HasTokenProvider ? await _config.ApiTokenProvider.GetAccessTokenAsync(cancelToken) : null;
+        if (_useResponsesApi)
+        {
+            var responsesRequest = CreateResponsesRequest(prompt, settings);
+            var responsesResponse = await _client.GetJsonResponseAsync<ResponsesRequest, ResponsesResponse>(_endPoint, responsesRequest, _config.MaxRetries, _config.MaxPauseMs, apiToken).ConfigureAwait(false);
+            return responsesResponse.GetText();
+        }
+
+        var request = CreateRequest(prompt, settings);
         var response = await _client.GetJsonResponseAsync<Request, Response>(_endPoint, request, _config.MaxRetries, _config.MaxPauseMs, apiToken).ConfigureAwait(false);
         return response.GetText();
     }
@@ -57,25 +65,48 @@ public class LanguageModel : ILanguageModel, IDisposable
     private Request CreateRequest(Prompt prompt, TranslationSettings? settings = null)
     {
         var request = Request.Create(prompt, settings ?? s_defaultSettings);
-        if (!_config.Azure)
+        if (!_config.Azure || EndpointUsesAzureV1(_endPoint))
         {
             request.model = _model.Name;
         }
         return request;
     }
 
+    private ResponsesRequest CreateResponsesRequest(Prompt prompt, TranslationSettings? settings = null)
+    {
+        // The Responses API always carries the model/deployment in the request body.
+        return ResponsesRequest.Create(_model.Name, prompt, settings ?? s_defaultSettings);
+    }
+
     private void ConfigureClient()
     {
         if (_config.Azure)
         {
-            if (_config.Endpoint.IndexOf(@"chat/completions", StringComparison.OrdinalIgnoreCase) >= 0)
+            bool wantResponses = _config.UseResponsesApi ?? EndpointTargetsResponses(_config.Endpoint);
+            if (wantResponses)
             {
+                // Route to the Responses API regardless of how the endpoint is written (base url,
+                // a chat/completions url, or an explicit /responses url).
+                _endPoint = BuildAzureResponsesEndpoint(_config.Endpoint, _config.ApiVersion);
+            }
+            else if (_config.Endpoint.IndexOf(@"chat/completions", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                // A fully qualified chat/completions endpoint was supplied - use it as-is.
                 _endPoint = _config.Endpoint;
+            }
+            else if (EndpointUsesAzureV1(_config.Endpoint))
+            {
+                _endPoint = BuildApiEndpoint(_config.Endpoint, "/responses", "/chat/completions");
             }
             else
             {
                 string path = $"openai/deployments/{_model.Name}/chat/completions?api-version={_config.ApiVersion}";
-                _endPoint = new Uri(new Uri(_config.Endpoint), path).AbsoluteUri;
+                Uri baseUri = new Uri(_config.Endpoint);
+                if (EndpointTargetsResponses(_config.Endpoint))
+                {
+                    baseUri = new Uri(baseUri.GetLeftPart(UriPartial.Authority));
+                }
+                _endPoint = new Uri(baseUri, path).AbsoluteUri;
             }
             if (!_config.HasTokenProvider)
             {
@@ -84,17 +115,107 @@ public class LanguageModel : ILanguageModel, IDisposable
         }
         else
         {
-            _endPoint = _config.Endpoint;
+            bool endpointTargetsResponses = EndpointTargetsResponses(_config.Endpoint);
+            bool wantResponses = _config.UseResponsesApi ?? endpointTargetsResponses;
+            if (!wantResponses && endpointTargetsResponses)
+            {
+                _endPoint = BuildApiEndpoint(_config.Endpoint, "/responses", "/chat/completions");
+            }
+            else
+            {
+                _endPoint = wantResponses ? BuildResponsesEndpoint(_config.Endpoint) : _config.Endpoint;
+            }
             _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _config.ApiKey);
             if (!string.IsNullOrEmpty(_config.Organization))
             {
                 _client.DefaultRequestHeaders.Add("OpenAI-Organization", _config.Organization);
             }
         }
+        _useResponsesApi = _config.UseResponsesApi ?? EndpointTargetsResponses(_endPoint);
         if (_config.TimeoutMs > 0)
         {
             _client.Timeout = TimeSpan.FromMilliseconds(_config.TimeoutMs);
         }
+    }
+
+    /// <summary>
+    /// Build an Azure OpenAI Responses API endpoint from any Azure endpoint. The Responses route is
+    /// resource scoped (not deployment scoped): "{scheme}://{host}/openai/responses?api-version=...".
+    /// The model/deployment is carried in the request body.
+    /// </summary>
+    private static string BuildAzureResponsesEndpoint(string endpoint, string apiVersion)
+    {
+        if (EndpointTargetsResponses(endpoint))
+        {
+            return endpoint;
+        }
+        if (EndpointUsesAzureV1(endpoint))
+        {
+            return BuildResponsesEndpoint(endpoint);
+        }
+        Uri authority = new Uri(new Uri(endpoint).GetLeftPart(UriPartial.Authority));
+        string path = string.IsNullOrEmpty(apiVersion) ? "openai/responses" : $"openai/responses?api-version={apiVersion}";
+        return new Uri(authority, path).AbsoluteUri;
+    }
+
+    /// <summary>
+    /// Build an OpenAI (non-Azure) Responses API endpoint. If the endpoint targets chat/completions,
+    /// it is rewritten to the sibling "responses" route; otherwise "responses" is appended.
+    /// </summary>
+    private static string BuildResponsesEndpoint(string endpoint)
+    {
+        if (EndpointTargetsResponses(endpoint))
+        {
+            return endpoint;
+        }
+        return BuildApiEndpoint(endpoint, "/chat/completions", "/responses");
+    }
+
+    private static string BuildApiEndpoint(string endpoint, string oldPath, string newPath)
+    {
+        int suffixIndex = endpoint.IndexOfAny(new[] { '?', '#' });
+        string path = (suffixIndex >= 0 ? endpoint.Substring(0, suffixIndex) : endpoint).TrimEnd('/');
+        if (path.EndsWith(oldPath, StringComparison.OrdinalIgnoreCase))
+        {
+            path = path.Substring(0, path.Length - oldPath.Length);
+        }
+        return path + newPath + (suffixIndex >= 0 ? endpoint.Substring(suffixIndex) : string.Empty);
+    }
+
+    private static bool EndpointUsesAzureV1(string endpoint)
+    {
+        return Uri.TryCreate(endpoint, UriKind.Absolute, out Uri uri) &&
+            (uri.AbsolutePath.TrimEnd('/').Equals("/openai/v1", StringComparison.OrdinalIgnoreCase) ||
+             uri.AbsolutePath.StartsWith("/openai/v1/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Returns true when the given endpoint targets the OpenAI Responses API.
+    /// Detection is based on whether the url path ends with "/responses" (ignoring any query string).
+    /// This covers both the standard OpenAI endpoint (https://api.openai.com/v1/responses) and
+    /// Azure OpenAI endpoints that end with "/responses?api-version=...".
+    /// </summary>
+    internal static bool EndpointTargetsResponses(string endpoint)
+    {
+        if (string.IsNullOrEmpty(endpoint))
+        {
+            return false;
+        }
+        string path = endpoint;
+        if (Uri.TryCreate(endpoint, UriKind.Absolute, out Uri uri))
+        {
+            path = uri.AbsolutePath;
+        }
+        else
+        {
+            int query = path.IndexOf('?');
+            if (query >= 0)
+            {
+                path = path.Substring(0, query);
+            }
+        }
+        path = path.TrimEnd('/');
+        return path.EndsWith("/responses", StringComparison.OrdinalIgnoreCase);
     }
 
     private struct Request
@@ -117,7 +238,7 @@ public class LanguageModel : ILanguageModel, IDisposable
 
     private struct Response
     {
-        public Choice[] choices { get; set; }
+        public ResponseChoice[] choices { get; set; }
 
         public string GetText()
         {
@@ -130,25 +251,199 @@ public class LanguageModel : ILanguageModel, IDisposable
         }
     }
 
+    // A request message. 'content' is either a string (text only) or an array of
+    // ContentPart (multimodal). System.Text.Json serializes the object by its runtime type.
     private struct Message
     {
         public string role { get; set; }
-        public string content { get; set; }
+        public object content { get; set; }
 
-        public static Message[] Create(Prompt prompt)
+        public static Message[] Create(Prompt prompt, bool responses = false)
         {
             Message[] messages = new Message[prompt.Count];
             for (int i = 0; i < prompt.Count; ++i)
             {
-                messages[i] = new Message { role = prompt[i].Source, content = prompt[i].GetText() };
+                IPromptSection section = prompt[i];
+                string? source = section.Source;
+                messages[i] = new Message
+                {
+                    role = string.IsNullOrEmpty(source) ? PromptSection.Sources.User : source,
+                    content = CreateContent(section, responses)
+                };
             }
             return messages;
         }
+
+        private static object CreateContent(IPromptSection section, bool responses)
+        {
+            if (section is IMultimodalPromptSection multimodal && HasImages(multimodal))
+            {
+                IReadOnlyList<PromptContentPart> parts = multimodal.ContentParts;
+                if (responses)
+                {
+                    return parts.Select(ResponsesContentPart.Create).ToArray();
+                }
+                return parts.Select(ContentPart.Create).ToArray();
+            }
+            return section.GetText();
+        }
+
+        private static bool HasImages(IMultimodalPromptSection section)
+        {
+            IReadOnlyList<PromptContentPart> parts = section.ContentParts;
+            for (int i = 0; i < parts.Count; ++i)
+            {
+                if (parts[i].IsImage)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
-    private struct Choice
+    // A single content part for a Chat Completions multimodal message.
+    private struct ContentPart
     {
-        public Message message { get; set; }
+        public string type { get; set; }
+        public string? text { get; set; }
+        public ImageUrl? image_url { get; set; }
+
+        public static ContentPart Create(PromptContentPart part)
+        {
+            if (part.IsImage)
+            {
+                PromptImage image = part.Image!;
+                return new ContentPart
+                {
+                    type = "image_url",
+                    image_url = new ImageUrl
+                    {
+                        url = image.Url,
+                        detail = DetailToString(image.Detail)
+                    }
+                };
+            }
+            return new ContentPart { type = "text", text = part.Text ?? string.Empty };
+        }
+
+        // Auto is the service default, so it is omitted from the wire format.
+        public static string? DetailToString(ImageDetail detail)
+        {
+            switch (detail)
+            {
+                case ImageDetail.Low:
+                    return "low";
+                case ImageDetail.High:
+                    return "high";
+                default:
+                    return null;
+            }
+        }
+    }
+
+    private struct ImageUrl
+    {
+        public string url { get; set; }
+        public string? detail { get; set; }
+    }
+
+    private struct ResponsesContentPart
+    {
+        public string type { get; set; }
+        public string? text { get; set; }
+        public string? image_url { get; set; }
+        public string? detail { get; set; }
+
+        public static ResponsesContentPart Create(PromptContentPart part)
+        {
+            if (part.IsImage)
+            {
+                PromptImage image = part.Image!;
+                return new ResponsesContentPart
+                {
+                    type = "input_image", image_url = image.Url, detail = ContentPart.DetailToString(image.Detail) ?? "auto"
+                };
+            }
+            return new ResponsesContentPart { type = "input_text", text = part.Text ?? string.Empty };
+        }
+    }
+
+    private struct ResponseChoice
+    {
+        public ResponseMessage message { get; set; }
+    }
+
+    private struct ResponseMessage
+    {
+        public string role { get; set; }
+        public string content { get; set; }
+    }
+
+    // Request for the OpenAI Responses API. Uses 'input' (array of messages) instead of 'messages',
+    // and 'max_output_tokens' instead of 'max_tokens'.
+    private struct ResponsesRequest
+    {
+        public string? model { get; set; }
+        public Message[] input { get; set; }
+        public double? temperature { get; set; }
+        public int? max_output_tokens { get; set; }
+
+        public static ResponsesRequest Create(string model, Prompt prompt, TranslationSettings settings)
+        {
+            return new ResponsesRequest
+            {
+                model = model,
+                input = Message.Create(prompt, responses: true),
+                temperature = (settings.Temperature > 0) ? settings.Temperature : 0,
+                max_output_tokens = (settings.MaxTokens > 0) ? settings.MaxTokens : null
+            };
+        }
+    }
+
+    // Response from the OpenAI Responses API. The text is returned inside output[n].content[m].text
+    // where the matching output item has type == "message" and the content item has type == "output_text".
+    private struct ResponsesResponse
+    {
+        public OutputItem[] output { get; set; }
+
+        public string GetText()
+        {
+            StringBuilder text = new StringBuilder();
+            if (output is not null)
+            {
+                for (int i = 0; i < output.Length; ++i)
+                {
+                    OutputItem item = output[i];
+                    if (!string.Equals(item.type, "message", StringComparison.Ordinal) || item.content is null)
+                    {
+                        continue;
+                    }
+                    for (int j = 0; j < item.content.Length; ++j)
+                    {
+                        OutputContent content = item.content[j];
+                        if (string.Equals(content.type, "output_text", StringComparison.Ordinal) && content.text is not null)
+                        {
+                            text.Append(content.text);
+                        }
+                    }
+                }
+            }
+            return text.ToString();
+        }
+    }
+
+    private struct OutputItem
+    {
+        public string type { get; set; }
+        public string? role { get; set; }
+        public OutputContent[] content { get; set; }
+    }
+
+    private struct OutputContent
+    {
+        public string type { get; set; }
+        public string text { get; set; }
     }
 
     protected virtual void Dispose(bool disposing)

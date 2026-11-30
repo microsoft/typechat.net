@@ -512,8 +512,7 @@ public class TypescriptExporter : TypeExporter<Type>
             _writer.Variable(
                 member.PropertyName(),
                 DataType(actualType),
-                actualType.IsArrayLike(out _),
-                isNullable
+                nullable: isNullable
             );
         }
         _writer.EOL();
@@ -541,8 +540,7 @@ public class TypescriptExporter : TypeExporter<Type>
             DataType(type),
             i,
             count,
-            type.IsArrayLike(out _),
-            isNullable
+            nullable: isNullable
             );
         AddPending(type);
         return this;
@@ -678,7 +676,7 @@ public class TypescriptExporter : TypeExporter<Type>
 
         if (type.IsArrayLike(out Type elementType))
         {
-            return DataType(elementType);
+            return DataType(elementType) + Typescript.Punctuation.Array;
         }
 
         string? typeName = null;
@@ -700,12 +698,7 @@ public class TypescriptExporter : TypeExporter<Type>
 
     private string DataTypeMap(Type keyType, Type valueType)
     {
-        string valueDataType = DataType(valueType);
-        if (valueType.IsArrayLike(out _))
-        {
-            valueDataType += Typescript.Punctuation.Array;
-        }
-        return $"Record<{MapKeyType(keyType)}, {valueDataType}>";
+        return $"Record<{MapKeyType(keyType)}, {DataType(valueType)}>";
     }
 
     private static string MapKeyType(Type keyType)

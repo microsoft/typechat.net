@@ -358,6 +358,8 @@ public class CollectionsObj
     public IDictionary<string, Location> LocationsByCity { get; set; }
     public Dictionary<string, Name> NamesById { get; set; }
     public Dictionary<string, List<int>> Buckets { get; set; }
+    public List<List<int>> Rows { get; set; }
+    public Dictionary<string, List<int[]>> Matrices { get; set; }
 }
 
 // A type that enumerates itself (composite pattern): it implements IEnumerable<Composite>,
