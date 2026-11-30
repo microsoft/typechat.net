@@ -197,10 +197,10 @@ public class TestCompletionMetadata
             new LanguageModelResponse("{\"Value\":\"invalid\"}", first),
             new LanguageModelResponse("{\"Value\":42}", last));
         var translator = Translator(model);
-        var sent = new List<Prompt>();
+        var sent = new List<IPromptSection[]>();
         var received = new List<string>();
         var repairs = new List<string>();
-        translator.SendingPrompt += sent.Add;
+        translator.SendingPrompt += prompt => sent.Add(prompt.ToArray());
         translator.CompletionReceived += received.Add;
         translator.AttemptingRepair += repairs.Add;
 
@@ -216,6 +216,11 @@ public class TestCompletionMetadata
         Assert.Null(first.RepairAttempts);
         Assert.Null(result.Failure);
         Assert.Equal(2, sent.Count);
+        Assert.Equal(["system", "user"], sent[0].Select(section => section.Source));
+        Assert.Equal("request", sent[0][1].GetText());
+        Assert.Equal(["system", "user", "assistant", "user"], sent[1].Select(section => section.Source));
+        Assert.Equal("{\"Value\":\"invalid\"}", sent[1][2].GetText());
+        Assert.Contains(Json.Stringify(repairs[0], false), sent[1][3].GetText());
         Assert.Equal(2, received.Count);
         Assert.Single(repairs);
     }

@@ -28,7 +28,7 @@ public class TextClassifier : JsonTranslator<TextClassification>
     /// <param name="languageModel">model to use</param>
     /// <param name="classes">Classes to classify into</param>
     public TextClassifier(ILanguageModel languageModel, TextClasses classes)
-        : base(languageModel, new TypeValidator<TextClassification>(classes.Vocabs))
+        : base(languageModel, new TypeValidator<TextClassification>(classes.Vocabs), new ClassifierPrompts(classes))
     {
         if (classes is null)
         {
@@ -44,9 +44,20 @@ public class TextClassifier : JsonTranslator<TextClassification>
 
     protected override Prompt CreateRequestPrompt(Prompt request, IList<IPromptSection> preamble)
     {
-        string classes = Json.Stringify(_classes);
-        string fullRequest = $"Classify \"{request}\" using the following classification table:\n{classes}\n";
-        return base.CreateRequestPrompt(fullRequest, preamble);
+        // The unmodified legacy builder needs the table as context; custom builders own their prompt.
+        if (Prompts.GetType() == typeof(JsonTranslatorPrompts))
+        {
+            preamble = new Prompt(preamble, PromptSection.FromUser(ClassificationInstructions(_classes)));
+        }
+        return base.CreateRequestPrompt(request, preamble);
+    }
+
+    private static string ClassificationInstructions(TextClasses classes) =>
+        $"Classify the user request using the following classification table:\n{Json.Stringify(classes)}\n";
+
+    private sealed class ClassifierPrompts(TextClasses classes) : SchemaFirstJsonTranslatorPrompts
+    {
+        protected override string CreateSystemInstructions(TypeSchema schema) =>
+            base.CreateSystemInstructions(schema) + ClassificationInstructions(classes);
     }
 }
-
