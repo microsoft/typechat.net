@@ -355,7 +355,7 @@ public class TestMultimodal : TypeChatTest
 
         var messages = ParseBody(handler)["messages"]!.AsArray();
         var caption = Assert.Single(messages.Where(m => m!["content"]!.GetValueKind() == JsonValueKind.String &&
-            (string)m["content"]! == "caption only"));
+            (string)m["content"]! == Json.Stringify("caption only", false)));
         var image = messages[messages.IndexOf(caption) + 1]!;
         Assert.Equal("user", (string)image["role"]!);
         Assert.Equal("https://example.invalid/logo.png", (string)image["content"]![0]!["image_url"]!["url"]!);

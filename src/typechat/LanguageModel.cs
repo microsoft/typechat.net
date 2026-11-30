@@ -1,11 +1,14 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Text.Json;
+
 namespace Microsoft.TypeChat;
 
 /// <summary>
-/// A lightweight ILanguageModel implementation over OpenAI or Azure OpenAI Chat Completion REST API endpoint
+/// A lightweight ILanguageModel implementation over OpenAI or Azure OpenAI Chat Completion or
+/// Responses REST API endpoints
 /// </summary>
-public class LanguageModel : ILanguageModel, IDisposable
+public class LanguageModel : ILanguageModelWithMetadata, IDisposable
 {
     private static readonly TranslationSettings s_defaultSettings = new TranslationSettings();
 
@@ -17,7 +20,7 @@ public class LanguageModel : ILanguageModel, IDisposable
 
     /// <summary>
     /// Create an OpenAILanguageModel object using the given OpenAIConfig
-    /// config.EndPoint must support the Chat Completion API
+    /// config.Endpoint must support the selected Chat Completions or Responses API.
     /// </summary>
     /// <param name="config">configuration to use</param>
     /// <param name="model">information about the target model</param>
@@ -47,19 +50,27 @@ public class LanguageModel : ILanguageModel, IDisposable
     /// <returns></returns>
     public async Task<string> CompleteAsync(Prompt prompt, TranslationSettings? settings = null, CancellationToken cancelToken = default)
     {
+        LanguageModelResponse response = await CompleteWithMetadataAsync(prompt, settings, cancelToken).ConfigureAwait(false);
+        return response.Text;
+    }
+
+    /// <inheritdoc cref="ILanguageModelWithMetadata.CompleteWithMetadataAsync"/>
+    public async Task<LanguageModelResponse> CompleteWithMetadataAsync(Prompt prompt, TranslationSettings? settings = null, CancellationToken cancelToken = default)
+    {
         ArgumentVerify.ThrowIfNullOrEmpty<IPromptSection>(prompt, nameof(prompt));
+        cancelToken.ThrowIfCancellationRequested();
 
         string apiToken = _config.HasTokenProvider ? await _config.ApiTokenProvider.GetAccessTokenAsync(cancelToken) : null;
         if (_useResponsesApi)
         {
             var responsesRequest = CreateResponsesRequest(prompt, settings);
-            var responsesResponse = await _client.GetJsonResponseAsync<ResponsesRequest, ResponsesResponse>(_endPoint, responsesRequest, _config.MaxRetries, _config.MaxPauseMs, apiToken).ConfigureAwait(false);
-            return responsesResponse.GetText();
+            var (responsesResponse, responsesRaw) = await _client.GetJsonResponseWithRawAsync<ResponsesRequest, ResponsesResponse>(_endPoint, responsesRequest, _config.MaxRetries, _config.MaxPauseMs, apiToken, cancelToken).ConfigureAwait(false);
+            return new LanguageModelResponse(responsesResponse.GetText(), BuildResponsesInfo(responsesResponse, responsesRaw));
         }
 
         var request = CreateRequest(prompt, settings);
-        var response = await _client.GetJsonResponseAsync<Request, Response>(_endPoint, request, _config.MaxRetries, _config.MaxPauseMs, apiToken).ConfigureAwait(false);
-        return response.GetText();
+        var (response, raw) = await _client.GetJsonResponseWithRawAsync<Request, Response>(_endPoint, request, _config.MaxRetries, _config.MaxPauseMs, apiToken, cancelToken).ConfigureAwait(false);
+        return new LanguageModelResponse(response.GetText(), BuildChatInfo(response, raw));
     }
 
     private Request CreateRequest(Prompt prompt, TranslationSettings? settings = null)
@@ -140,8 +151,8 @@ public class LanguageModel : ILanguageModel, IDisposable
 
     /// <summary>
     /// Build an Azure OpenAI Responses API endpoint from any Azure endpoint. The Responses route is
-    /// resource scoped (not deployment scoped): "{scheme}://{host}/openai/responses?api-version=...".
-    /// The model/deployment is carried in the request body.
+    /// resource scoped (not deployment scoped). Preserve v1 endpoints; older endpoints use
+    /// "/openai/responses?api-version=...". The model/deployment is carried in the request body.
     /// </summary>
     private static string BuildAzureResponsesEndpoint(string endpoint, string apiVersion)
     {
@@ -190,10 +201,8 @@ public class LanguageModel : ILanguageModel, IDisposable
     }
 
     /// <summary>
-    /// Returns true when the given endpoint targets the OpenAI Responses API.
-    /// Detection is based on whether the url path ends with "/responses" (ignoring any query string).
-    /// This covers both the standard OpenAI endpoint (https://api.openai.com/v1/responses) and
-    /// Azure OpenAI endpoints that end with "/responses?api-version=...".
+    /// Returns true when the given endpoint targets the OpenAI Responses API (path ends with
+    /// "/responses", ignoring any query string).
     /// </summary>
     internal static bool EndpointTargetsResponses(string endpoint)
     {
@@ -238,7 +247,9 @@ public class LanguageModel : ILanguageModel, IDisposable
 
     private struct Response
     {
+        public string? model { get; set; }
         public ResponseChoice[] choices { get; set; }
+        public Usage? usage { get; set; }
 
         public string GetText()
         {
@@ -300,6 +311,21 @@ public class LanguageModel : ILanguageModel, IDisposable
             }
             return false;
         }
+    }
+
+    private struct Usage
+    {
+        public int? prompt_tokens { get; set; }
+        public int? completion_tokens { get; set; }
+        public int? total_tokens { get; set; }
+        public TokenDetails? prompt_tokens_details { get; set; }
+        public TokenDetails? completion_tokens_details { get; set; }
+    }
+
+    private struct TokenDetails
+    {
+        public int? cached_tokens { get; set; }
+        public int? reasoning_tokens { get; set; }
     }
 
     // A single content part for a Chat Completions multimodal message.
@@ -372,6 +398,7 @@ public class LanguageModel : ILanguageModel, IDisposable
     private struct ResponseChoice
     {
         public ResponseMessage message { get; set; }
+        public string? finish_reason { get; set; }
     }
 
     private struct ResponseMessage
@@ -389,7 +416,7 @@ public class LanguageModel : ILanguageModel, IDisposable
         public double? temperature { get; set; }
         public int? max_output_tokens { get; set; }
 
-        public static ResponsesRequest Create(string model, Prompt prompt, TranslationSettings settings)
+        public static ResponsesRequest Create(string? model, Prompt prompt, TranslationSettings settings)
         {
             return new ResponsesRequest
             {
@@ -401,30 +428,29 @@ public class LanguageModel : ILanguageModel, IDisposable
         }
     }
 
-    // Response from the OpenAI Responses API. The text is returned inside output[n].content[m].text
-    // where the matching output item has type == "message" and the content item has type == "output_text".
     private struct ResponsesResponse
     {
+        public string? model { get; set; }
+        public string? status { get; set; }
         public OutputItem[] output { get; set; }
+        public ResponsesUsage? usage { get; set; }
+        public IncompleteDetails? incomplete_details { get; set; }
 
         public string GetText()
         {
             StringBuilder text = new StringBuilder();
             if (output is not null)
             {
-                for (int i = 0; i < output.Length; ++i)
+                foreach (OutputItem item in output)
                 {
-                    OutputItem item = output[i];
-                    if (!string.Equals(item.type, "message", StringComparison.Ordinal) || item.content is null)
+                    if (item.type == "message" && item.content is not null)
                     {
-                        continue;
-                    }
-                    for (int j = 0; j < item.content.Length; ++j)
-                    {
-                        OutputContent content = item.content[j];
-                        if (string.Equals(content.type, "output_text", StringComparison.Ordinal) && content.text is not null)
+                        foreach (OutputContent content in item.content)
                         {
-                            text.Append(content.text);
+                            if (content.type == "output_text" && content.text is not null)
+                            {
+                                text.Append(content.text);
+                            }
                         }
                     }
                 }
@@ -435,15 +461,117 @@ public class LanguageModel : ILanguageModel, IDisposable
 
     private struct OutputItem
     {
-        public string type { get; set; }
+        public string? type { get; set; }
         public string? role { get; set; }
         public OutputContent[] content { get; set; }
     }
 
     private struct OutputContent
     {
-        public string type { get; set; }
-        public string text { get; set; }
+        public string? type { get; set; }
+        public string? text { get; set; }
+    }
+
+    private struct IncompleteDetails
+    {
+        public string? reason { get; set; }
+    }
+
+    private struct ResponsesUsage
+    {
+        public int? input_tokens { get; set; }
+        public int? output_tokens { get; set; }
+        public int? total_tokens { get; set; }
+        public TokenDetails? input_tokens_details { get; set; }
+        public TokenDetails? output_tokens_details { get; set; }
+    }
+
+    private static CompletionInfo BuildChatInfo(Response response, string raw)
+    {
+        var info = new CompletionInfo
+        {
+            Model = response.model,
+            Raw = ParseRaw(raw),
+            FinishReason = NormalizeChatFinishReason((response.choices is not null && response.choices.Length > 0) ? response.choices[0].finish_reason : null)
+        };
+        if (response.usage is Usage u)
+        {
+            info.Usage = new TokenUsage(
+                u.prompt_tokens ?? 0,
+                u.completion_tokens ?? 0,
+                u.total_tokens ?? 0,
+                u.prompt_tokens_details?.cached_tokens,
+                u.completion_tokens_details?.reasoning_tokens);
+        }
+        return info;
+    }
+
+    private static CompletionInfo BuildResponsesInfo(ResponsesResponse response, string raw)
+    {
+        var info = new CompletionInfo
+        {
+            Model = response.model,
+            Raw = ParseRaw(raw),
+            FinishReason = NormalizeResponsesFinishReason(response.status, response.incomplete_details?.reason)
+        };
+        if (response.usage is ResponsesUsage u)
+        {
+            info.Usage = new TokenUsage(
+                u.input_tokens ?? 0,
+                u.output_tokens ?? 0,
+                u.total_tokens ?? 0,
+                u.input_tokens_details?.cached_tokens,
+                u.output_tokens_details?.reasoning_tokens);
+        }
+        return info;
+    }
+
+    private static JsonElement? ParseRaw(string raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+        {
+            return null;
+        }
+        try
+        {
+            // Match the leniency of the response deserializer (real APIs are strict, but be forgiving).
+            var options = new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
+            using JsonDocument doc = JsonDocument.Parse(raw, options);
+            return doc.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static CompletionFinishReason? NormalizeChatFinishReason(string? reason)
+    {
+        return reason switch
+        {
+            "stop" => CompletionFinishReason.Stop,
+            "length" => CompletionFinishReason.Length,
+            "content_filter" => CompletionFinishReason.ContentFilter,
+            "tool_calls" or "function_call" => CompletionFinishReason.ToolCalls,
+            null => (CompletionFinishReason?)null,
+            _ => CompletionFinishReason.Other,
+        };
+    }
+
+    private static CompletionFinishReason? NormalizeResponsesFinishReason(string? status, string? incompleteReason)
+    {
+        return status switch
+        {
+            "completed" => CompletionFinishReason.Stop,
+            "incomplete" => incompleteReason switch
+            {
+                "max_output_tokens" => CompletionFinishReason.Length,
+                "content_filter" => CompletionFinishReason.ContentFilter,
+                _ => CompletionFinishReason.Other,
+            },
+            null => (CompletionFinishReason?)null,
+            _ => CompletionFinishReason.Other,
+        };
     }
 
     protected virtual void Dispose(bool disposing)
