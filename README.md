@@ -46,6 +46,18 @@ public class Milks
 }
 ``` 
 
+### Generated JSON inputs
+
+For object inputs, generated schemas use the default `System.Text.Json` contract.
+Writable members, `init` properties, `[JsonInclude]` inputs, constructor-bound
+members and explicitly populated collections are eligible. Computed getters,
+unbound read-only fields and inaccessible setters are not. Ignoring a member
+only when writing JSON does not remove it from the input schema.
+
+For example, if an invoice constructor binds `Quantity` but `Total` is calculated
+from it, the model is asked for `Quantity`, not `Total`. This does not change
+deserialization or manually supplied schemas.
+
 ### Accessing failed output
 
 The JSON validator rejects numbers that overflow their destination `float` or `double`,
