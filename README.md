@@ -48,6 +48,11 @@ public class Milks
 
 ### Accessing failed output
 
+The JSON validator rejects numbers that overflow their destination `float` or `double`,
+including nullable values and numbers inside collections. For example, `1e39` is finite
+as a `double` but fails for a `float`. The translator uses the existing `MaxRepairAttempts`
+budget for these failures (one repair by default). Custom number converters take precedence.
+
 Failed validator results expose optional `FailureInfo` through `Result<T>.Failure`.
 `FailureInfo.Value` is an unvalidated `object`, not a value guaranteed to conform to `T`.
 Check `HasValue` to distinguish unavailable data from explicit `null`, `false`, `0`, or empty strings.

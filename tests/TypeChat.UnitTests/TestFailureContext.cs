@@ -2,6 +2,7 @@
 
 using System.Net.Http;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -247,6 +248,101 @@ public class TestFailureContext
         Assert.Equal("invalid", rejected.GetProperty("Value").GetString());
         Assert.Equal(json, result.Failure.InputText);
         Assert.Null(result.Failure.ResponseText);
+    }
+
+    public class Reading
+    {
+        public double? Value { get; set; }
+        public float Small { get; set; }
+        public double[][] Values { get; set; }
+        public string Label { get; set; }
+    }
+
+    [Theory]
+    [InlineData("{\"Value\":1e400}")]
+    [InlineData("{\"Small\":1e39}")]
+    [InlineData("{\"Values\":[[0,-1e400]]}")]
+    public async Task OverflowUsesTheExistingRepairPrompt(string first)
+    {
+        var model = new FixedModel(first, "{\"Value\":42}");
+        var translator = new JsonTranslator<Reading>(model);
+        var result = await translator.TranslateToResultAsync("read");
+        Assert.True(result.Success);
+        Assert.Equal(42d, result.Value.Value);
+        Assert.Equal(1, result.Info.RepairAttempts);
+        Assert.Equal(2, model.Prompts.Count);
+        Assert.Contains(first, model.Prompts[1]);
+        Assert.Contains("finite", model.Prompts[1].Last());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task OverflowPreservesRejectedJsonWhenRepairsRunOut(int repairs)
+    {
+        const string json = "{\"Values\":[[-1e400]]}";
+        var model = new FixedModel(Enumerable.Repeat("before " + json + " after", repairs + 1).ToArray());
+        var translator = new JsonTranslator<Reading>(model) { MaxRepairAttempts = repairs };
+        var result = await translator.TranslateToResultAsync("read");
+        Assert.False(result.Success);
+        Assert.Equal(repairs + 1, model.Prompts.Count);
+        Assert.Equal(json, result.Failure.InputText);
+        Assert.Equal("before " + json + " after", result.Failure.ResponseText);
+        Assert.Equal("-1e400", Assert.IsType<JsonElement>(result.Failure.Value).GetProperty("Values")[0][0].GetRawText());
+    }
+
+    [Fact]
+    public void FiniteRoundingNullAndNumericTextRemainValid()
+    {
+        var validator = new TypeValidator<Reading>();
+        var result = validator.Validate("{\"Value\":null,\"Small\":3.4028235e38,\"Values\":[[1.7976931348623158e308]],\"Label\":\"1e400\"}");
+        Assert.True(result.Success);
+        Assert.Null(result.Value.Value);
+        Assert.Equal(float.MaxValue, result.Value.Small);
+        Assert.Equal(double.MaxValue, result.Value.Values[0][0]);
+        Assert.Equal("1e400", result.Value.Label);
+    }
+
+    private sealed class CustomReadingConverter : JsonConverter<double>
+    {
+        public override double Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => 42;
+
+        public override void Write(Utf8JsonWriter writer, double value, JsonSerializerOptions options) =>
+            writer.WriteNumberValue(value);
+    }
+
+    [Fact]
+    public void CallerConvertersTakePrecedenceOverTheDefaultNumberCheck()
+    {
+        var options = JsonSerializerTypeValidator.DefaultOptions();
+        options.Converters.Add(new CustomReadingConverter());
+        var validator = new JsonSerializerTypeValidator<Reading>(TypescriptExporter.GenerateSchema(typeof(Reading)), options);
+        Assert.Equal(42d, validator.Validate("{\"Value\":1e400}").Value.Value);
+        Assert.False(validator.Validate("{\"Small\":1e39}").Success);
+    }
+
+    public class QuotedReading
+    {
+        [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+        public double? Value { get; set; }
+
+        [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+        public List<float?> Samples { get; set; }
+
+        public Dictionary<float, double> Values { get; set; }
+    }
+
+    [Fact]
+    public void NumberHandlingAndDictionaryKeysArePreserved()
+    {
+        var validator = new TypeValidator<QuotedReading>();
+        var result = validator.Validate("{\"Value\":\"2.5\",\"Samples\":[\"1.25\",null],\"Values\":{\"1.5\":1e39}}");
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(2.5, result.Value.Value);
+        Assert.Equal(new float?[] { 1.25f, null }, result.Value.Samples);
+        Assert.Equal(1e39, result.Value.Values[1.5f]);
+        Assert.False(validator.Validate("{\"Value\":1e400}").Success);
+        Assert.False(validator.Validate("{\"Samples\":[1e39]}").Success);
     }
 
     [Theory]
