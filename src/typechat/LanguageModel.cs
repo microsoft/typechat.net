@@ -60,17 +60,30 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         ArgumentVerify.ThrowIfNullOrEmpty<IPromptSection>(prompt, nameof(prompt));
         cancelToken.ThrowIfCancellationRequested();
 
+        double? temperature = GetRequestTemperature(settings ?? s_defaultSettings);
         string apiToken = _config.HasTokenProvider ? await _config.ApiTokenProvider.GetAccessTokenAsync(cancelToken) : null;
         if (_useResponsesApi)
         {
             var responsesRequest = CreateResponsesRequest(prompt, settings);
+            responsesRequest.temperature = temperature;
             var (responsesResponse, responsesRaw) = await _client.GetJsonResponseWithRawAsync<ResponsesRequest, ResponsesResponse>(_endPoint, responsesRequest, _config.MaxRetries, _config.MaxPauseMs, apiToken, cancelToken).ConfigureAwait(false);
             return new LanguageModelResponse(responsesResponse.GetText(), BuildResponsesInfo(responsesResponse, responsesRaw));
         }
 
         var request = CreateRequest(prompt, settings);
+        request.temperature = temperature;
         var (response, raw) = await _client.GetJsonResponseWithRawAsync<Request, Response>(_endPoint, request, _config.MaxRetries, _config.MaxPauseMs, apiToken, cancelToken).ConfigureAwait(false);
         return new LanguageModelResponse(response.GetText(), BuildChatInfo(response, raw));
+    }
+
+    private static double? GetRequestTemperature(TranslationSettings settings)
+    {
+        double value = settings.Temperature;
+        if (double.IsNaN(value) || double.IsInfinity(value))
+        {
+            throw new ArgumentOutOfRangeException(nameof(settings), value, "Temperature must be finite.");
+        }
+        return settings.OmitTemperature ? null : Math.Max(0, value);
     }
 
     private Request CreateRequest(Prompt prompt, TranslationSettings? settings = null)
@@ -239,7 +252,6 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
             return new Request
             {
                 messages = Message.Create(prompt),
-                temperature = (settings.Temperature > 0) ? settings.Temperature : 0,
                 max_tokens = (settings.MaxTokens > 0) ? settings.MaxTokens : null
             };
         }
@@ -422,7 +434,6 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
             {
                 model = model,
                 input = Message.Create(prompt, responses: true),
-                temperature = (settings.Temperature > 0) ? settings.Temperature : 0,
                 max_output_tokens = (settings.MaxTokens > 0) ? settings.MaxTokens : null
             };
         }

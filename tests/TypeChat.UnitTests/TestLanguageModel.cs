@@ -20,6 +20,49 @@ public class TestLanguageModel : TypeChatTest
         Assert.Equal(0, handler.RequestCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestTemperatureIsZeroUnlessSetOrExplicitlyOmitted(bool responses)
+    {
+        var config = MockOpenAIConfig(azure: false);
+        config.UseResponsesApi = responses;
+        var handler = new MockHttpHandler(responses ? "{\"output\":[]}" : CannedResponse().Item1);
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+
+        await model.CompleteAsync("Hello");
+        Assert.Equal(0, JsonNode.Parse(handler.LastRequestBody)["temperature"].GetValue<double>());
+        var settings = new TranslationSettings { Temperature = 0 };
+        await model.CompleteAsync("Hello", settings);
+        Assert.Equal(0, JsonNode.Parse(handler.LastRequestBody)["temperature"].GetValue<double>());
+
+        settings.Temperature = 0.4;
+        settings.OmitTemperature = true;
+        await model.CompleteAsync("Hello", settings);
+        Assert.False(JsonNode.Parse(handler.LastRequestBody).AsObject().ContainsKey("temperature"));
+        settings.OmitTemperature = false;
+        await model.CompleteAsync("Hello", settings);
+        Assert.Equal(0.4, JsonNode.Parse(handler.LastRequestBody)["temperature"].GetValue<double>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NonFiniteTemperatureFailsBeforeDispatch(bool responses)
+    {
+        var config = MockOpenAIConfig(azure: false);
+        config.UseResponsesApi = responses;
+        var handler = new MockHttpHandler(CannedResponse().Item1);
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+
+        foreach (double temperature in new[] { double.NaN, double.NegativeInfinity, double.PositiveInfinity })
+        {
+            var settings = new TranslationSettings { Temperature = temperature };
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => model.CompleteAsync("Hello", settings));
+        }
+        Assert.Equal(0, handler.RequestCount);
+    }
+
     [Fact]
     public async Task CancellationDuringBackoffPreventsRetry()
     {
