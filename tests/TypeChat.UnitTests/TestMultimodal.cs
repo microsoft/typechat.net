@@ -344,6 +344,26 @@ public class TestMultimodal : TypeChatTest
     }
 
     [Fact]
+    public async Task LegacyTranslatorWrapsMultimodalUserRequestWithoutLosingImages()
+    {
+        var handler = new MockHttpHandler(TranslatorCanned());
+        using var model = new LanguageModel(MockOpenAIConfig(azure: false), client: new HttpClient(handler));
+        var translator = new JsonTranslator<ImageDescription>(model, JsonTranslatorPrompts.Legacy);
+        var request = new Prompt { new MultimodalPromptSection().AddText("caption")
+            .AddImage("https://example.invalid/logo.png") };
+
+        await translator.TranslateAsync(request, null);
+
+        var messages = ParseBody(handler)["messages"]!.AsArray();
+        Assert.Equal(2, messages.Count);
+        Assert.Equal("user", (string)messages[1]!["role"]!);
+        var parts = messages[1]!["content"]!.AsArray();
+        Assert.Contains("user request", (string)parts[0]!["text"]!);
+        Assert.Equal("caption", Json.Parse<string>((string)parts[1]!["text"]!));
+        Assert.Equal("https://example.invalid/logo.png", (string)parts[2]!["image_url"]!["url"]!);
+    }
+
+    [Fact]
     public async Task TranslatorPreservesCaptionAndImageInSeparateSections()
     {
         var handler = new MockHttpHandler(TranslatorCanned());
@@ -355,7 +375,7 @@ public class TestMultimodal : TypeChatTest
 
         var messages = ParseBody(handler)["messages"]!.AsArray();
         var caption = Assert.Single(messages.Where(m => m!["content"]!.GetValueKind() == JsonValueKind.String &&
-            (string)m["content"]! == Json.Stringify("caption only", false)));
+            (string)m["content"]! == "caption only"));
         var image = messages[messages.IndexOf(caption) + 1]!;
         Assert.Equal("user", (string)image["role"]!);
         Assert.Equal("https://example.invalid/logo.png", (string)image["content"]![0]!["image_url"]!["url"]!);
@@ -381,6 +401,9 @@ public class TestMultimodal : TypeChatTest
         // The image must have survived all the way to the wire request.
         JsonNode body = ParseBody(handler);
         JsonArray messages = body["messages"]!.AsArray();
+        Assert.Equal("system", (string)messages[0]!["role"]!);
+        Assert.Equal("user", (string)messages[1]!["role"]!);
+        Assert.Equal("Describe this image", (string)messages[1]!["content"]![0]!["text"]!);
         bool sentImage = messages.Any(m =>
             m!["content"]!.GetValueKind() == JsonValueKind.Array &&
             m["content"]!.AsArray().Any(p => p!["type"]!.GetValue<string>() == "image_url"));

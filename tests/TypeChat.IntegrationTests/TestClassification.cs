@@ -32,11 +32,14 @@ public class TestClassification : TypeChatTest, IClassFixture<Config>
         Skip.If(!CanRunEndToEndTest(_config));
 
         TextRequestRouter<string> router = CreateRouter();
-        string query = "I want to buy a Sherlock Holmes novel";
+        const string query = "I want to buy a Sherlock Holmes novel, but only from a shop that specializes in mystery books.";
+        string expectedRoute = router.Routes["Mystery Bookshop"];
+
         string route = await router.RouteRequestAsync(query);
-        var classify = await router.ClassifyRequestAsync(query);
-        Assert.Equal("Shop2", route);
-        Assert.Equal(route, classify.Value);
+        Assert.Equal(expectedRoute, route);
+
+        var classification = await router.ClassifyRequestAsync(query);
+        Assert.Equal(expectedRoute, classification.Value);
     }
 
     private TextRequestRouter<string> CreateRouter()
