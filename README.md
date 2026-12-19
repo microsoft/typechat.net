@@ -46,6 +46,18 @@ public class Milks
 }
 ``` 
 
+### Generated JSON inputs
+
+For object inputs, generated schemas use the default `System.Text.Json` contract.
+Writable members, `init` properties, `[JsonInclude]` inputs, constructor-bound
+members and explicitly populated collections are eligible. Computed getters,
+unbound read-only fields and inaccessible setters are not. Ignoring a member
+only when writing JSON does not remove it from the input schema.
+
+For example, if an invoice constructor binds `Quantity` but `Total` is calculated
+from it, the model is asked for `Quantity`, not `Total`. This does not change
+deserialization or manually supplied schemas.
+
 ### Chat prompts in 0.3 preview
 
 `JsonTranslator<T>` now sends its schema and JSON output instructions as one **system** message.
@@ -82,6 +94,11 @@ the execution of a generated program.
   labels (`IncludeSectionSource`) are not model roles.
 
 ### Accessing failed output
+
+The JSON validator rejects numbers that overflow their destination `float` or `double`,
+including nullable values and numbers inside collections. For example, `1e39` is finite
+as a `double` but fails for a `float`. The translator uses the existing `MaxRepairAttempts`
+budget for these failures (one repair by default). Custom number converters take precedence.
 
 Failed validator results expose optional `FailureInfo` through `Result<T>.Failure`.
 `FailureInfo.Value` is an unvalidated `object`, not a value guaranteed to conform to `T`.
@@ -378,6 +395,19 @@ For Azure, prefer a v1 endpoint such as
 deployment name. Switching between the v1 APIs preserves the v1 path. For older resource-scoped
 Azure endpoints, enabling Responses also requires an `ApiVersion` that supports Responses,
 such as `2025-04-01-preview`; the legacy default API version is not suitable.
+
+### Temperature
+
+The built-in REST `LanguageModel` sends `temperature: 0` by default. If a model
+does not support temperature, omit the field entirely on Chat Completions or Responses:
+
+```cs
+var settings = new TranslationSettings { OmitTemperature = true };
+string text = await model.CompleteAsync("Hello", settings);
+```
+
+Omission takes precedence over a configured finite value. `NaN` and infinities
+raise `ArgumentOutOfRangeException` before a request is sent.
 
 ## Using Semantic Kernel
 You can also access a LanguageModel using the SemanticKernel Kernel object you created using a KernelBuilder.

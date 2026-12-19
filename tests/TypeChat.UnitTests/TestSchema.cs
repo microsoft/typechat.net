@@ -1,9 +1,149 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Text.Json.Serialization;
+
 namespace Microsoft.TypeChat.Tests;
 
 public class TestSchema : TypeChatTest
 {
+    public class Invoice
+    {
+        public Invoice() { }
+
+        [JsonConstructor]
+        public Invoice(int quantity, int id) => (Quantity, Id) = (quantity, id);
+
+        [JsonPropertyName("units")]
+        public int Quantity { get; }
+        public readonly int Id;
+        public int Total => Quantity * 2;
+        public readonly int Revision = 8;
+        public int Code { get; private set; }
+        [JsonInclude] public int Included { get; private set; }
+        [JsonIgnore] public int Ignored { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenReading)] public int OutputOnly { get; set; }
+        [JsonPropertyName("delivery-note")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Memo { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.Never)] public int Priority;
+    }
+
+    [Fact]
+    public void ExportMatchesConstructorAndWritableInputs()
+    {
+        var validator = new TypeValidator<Invoice>();
+        string schema = validator.Schema.Schema.Text;
+        var result = validator.Validate("""
+            {"units":3,"Id":7,"Total":999,"Revision":52,"Code":99,"Included":6,
+             "Ignored":1,"OutputOnly":1,"delivery-note":"hello","Priority":2}
+            """);
+        Assert.True(result.Success, result.Message);
+        Invoice invoice = result.Value;
+        Assert.Equal(3, invoice.Quantity);
+        Assert.Equal(7, invoice.Id);
+        Assert.Equal(6, invoice.Total);
+        Assert.Equal(8, invoice.Revision);
+        Assert.Equal(0, invoice.Code);
+        Assert.Equal(6, invoice.Included);
+        Assert.Equal(0, invoice.Ignored);
+        Assert.Equal(0, invoice.OutputOnly);
+        Assert.Equal("hello", invoice.Memo);
+        Assert.Equal(2, invoice.Priority);
+        Assert.Contains("units: number;", schema);
+        Assert.Contains("Id: number;", schema);
+        Assert.Contains("Included: number;", schema);
+        Assert.Contains("\"delivery-note\"?: string;", schema);
+        Assert.Contains("Priority: number;", schema);
+        foreach (string name in new[] { "Quantity", "Total", "Revision", "Code", "Ignored", "OutputOnly" })
+        {
+            Assert.DoesNotContain(name, schema);
+        }
+    }
+
+    public class CounterSale : Invoice { }
+
+    [Fact]
+    public void ParameterlessChildDoesNotRequireBaseConstructorInputs()
+    {
+        var validator = new TypeValidator<CounterSale>();
+        var result = validator.Validate("""{"units":3,"Id":7,"Included":6}""");
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(0, result.Value.Quantity);
+        Assert.Equal(0, result.Value.Id);
+        Assert.Equal(6, result.Value.Included);
+        string schema = validator.Schema.Schema.Text;
+        string child = schema.Substring(schema.IndexOf("interface CounterSale", StringComparison.Ordinal));
+        Assert.DoesNotContain("extends Invoice", child);
+        Assert.DoesNotContain("units:", child);
+        Assert.DoesNotContain("Id:", child);
+        Assert.Contains("Included: number;", child);
+    }
+
+    public interface IInvoiceApi
+    {
+        Invoice GetInvoice();
+    }
+
+    [Fact]
+    public void ApiReturnTypesStillIncludeComputedOutputs()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(IInvoiceApi)).Schema.Text;
+        Assert.Contains("Total: number;", schema);
+    }
+
+    public record Line(int Quantity)
+    {
+        public int Total => Quantity * 2;
+    }
+
+    public class Cart
+    {
+        [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
+        public List<Line> Lines { get; } = new();
+        public List<Line> Summary { get; } = new();
+    }
+
+    [Fact]
+    public void ExportKeepsPopulatedCollectionsAndRecordInputs()
+    {
+        var validator = new TypeValidator<Cart>();
+        var result = validator.Validate("""{"Lines":[{"Quantity":2}],"Summary":[{"Quantity":4}]}""");
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(2, Assert.Single(result.Value.Lines).Quantity);
+        Assert.Empty(result.Value.Summary);
+        string schema = validator.Schema.Schema.Text;
+        Assert.Contains("Lines: Line[];", schema);
+        Assert.Contains("Quantity: number;", schema);
+        Assert.DoesNotContain("Total", schema);
+        Assert.DoesNotContain("Summary", schema);
+    }
+
+    public class Item
+    {
+        public Item() { }
+        protected Item(int key) => Key = key;
+        public int Key { get; }
+        public int Price { get; init; }
+    }
+
+    public class OrderItem : Item
+    {
+        public OrderItem(int key) : base(key) { }
+    }
+
+    [Fact]
+    public void DerivedConstructorCanBindAnInheritedGetter()
+    {
+        var validator = new TypeValidator<OrderItem>();
+        var result = validator.Validate("""{"Key":3,"Price":10}""");
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(3, result.Value.Key);
+        Assert.Equal(10, result.Value.Price);
+        string schema = validator.Schema.Schema.Text;
+        Assert.Contains("interface OrderItem extends Item", schema);
+        Assert.Matches(@"interface Item\s*\{\s*Price: number;\s*\}", schema);
+        Assert.Matches(@"interface OrderItem extends Item\s*\{[^}]*Key: number;", schema);
+    }
+
     [Fact]
     public void ExportBasic()
     {
