@@ -1,5 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Text.Json.Serialization.Metadata;
+
 namespace Microsoft.TypeChat.Schema;
 
 /// <summary>
@@ -61,6 +63,12 @@ public class TypescriptExporter : TypeExporter<Type>
     }
 
     private const BindingFlags MemberFlags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+    private static readonly JsonSerializerOptions s_inputOptions = new()
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+        IncludeFields = true,
+        IgnoreReadOnlyFields = true
+    };
 
     private readonly TypescriptWriter _writer;
     private readonly HashSet<Type> _nonExportTypes;
@@ -70,6 +78,7 @@ public class TypescriptExporter : TypeExporter<Type>
 #endif
     private VocabCollection _usedVocabs;
     private readonly JsonPolymorphismSettings _polymorphism;
+    private bool _exportingApi;
 
     public TypescriptExporter(TextWriter writer)
         : this(new TypescriptWriter(writer))
@@ -212,12 +221,26 @@ public class TypescriptExporter : TypeExporter<Type>
             return this;
         }
 
+        MemberInfo[]? inputs = GetInputMembers(type);
         Type? baseClass = type.BaseClass();
         string baseClassName = null;
         if (baseClass is not null)
         {
             ExportClass(baseClass);
             baseClassName = InterfaceName(baseClass);
+            if (inputs is not null && GetInputMembers(baseClass) is { } inherited)
+            {
+                // Constructor binding is specific to the concrete type. Only extend a base
+                // whose inputs are still accepted; otherwise emit the concrete inputs in full.
+                if (inherited.All(inputs.Contains))
+                {
+                    inputs = inputs.Except(inherited).ToArray();
+                }
+                else
+                {
+                    baseClassName = null;
+                }
+            }
         }
         string typeName = InterfaceName(type);
 
@@ -230,7 +253,7 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 ExportDiscriminator(type);
             }
-            ExportMembers(type);
+            ExportMembers(type, inputs);
 
             _writer.PopIndent();
         }
@@ -300,7 +323,15 @@ public class TypescriptExporter : TypeExporter<Type>
         _writer.EndInterface();
 
         AddExported(type);
-        ExportPending();
+        _exportingApi = true;
+        try
+        {
+            ExportPending();
+        }
+        finally
+        {
+            _exportingApi = false;
+        }
 
         return this;
     }
@@ -380,67 +411,65 @@ public class TypescriptExporter : TypeExporter<Type>
         return this;
     }
 
-    private TypescriptExporter ExportMembers(Type type)
+    private MemberInfo[]? GetInputMembers(Type type)
     {
-        return ExportProperties(type).
-               ExportFields(type);
-    }
-
-    private TypescriptExporter ExportProperties(Type type)
-    {
-        ArgumentVerify.ThrowIfNull(type, nameof(type));
-
-        var properties = type.GetProperties(MemberFlags);
-        return ExportProperties(properties);
-    }
-
-    private TypescriptExporter ExportProperties(IEnumerable<PropertyInfo> properties)
-    {
-        ArgumentVerify.ThrowIfNull(properties, nameof(properties));
-
-        foreach (var property in properties)
+        // API return types and non-object contracts use the existing reflection export.
+        if (_exportingApi || type.ContainsGenericParameters)
         {
-            ExportProperty(property);
+            return null;
         }
-        return this;
-    }
-
-    private TypescriptExporter ExportFields(Type type)
-    {
-        ArgumentVerify.ThrowIfNull(type, nameof(type));
-
-        var fields = type.GetFields(MemberFlags);
-        return ExportFields(fields);
-    }
-
-    private TypescriptExporter ExportFields(IEnumerable<FieldInfo> fields)
-    {
-        foreach (var field in fields)
+        JsonTypeInfo contract = s_inputOptions.GetTypeInfo(type);
+        if (contract.Kind != JsonTypeInfoKind.Object)
         {
-            ExportField(field);
+            return null;
         }
-        return this;
+        return contract.Properties
+            .Where(property => IsInput(property, contract))
+            .Select(property => property.AttributeProvider)
+            .OfType<MemberInfo>()
+            .ToArray();
     }
 
-    private TypescriptExporter ExportProperty(PropertyInfo property)
+    private static bool IsInput(JsonPropertyInfo property, JsonTypeInfo contract)
     {
-        if (!property.IsAbstract() &&
-            !property.IsIgnore())
+        if (property.Set is not null)
         {
-            ExportComments(property);
-            ExportVariable(property, property.PropertyType);
+            return true;
         }
-        return this;
+        if (property.Get is null)
+        {
+            return false;
+        }
+        if (property.AssociatedParameter is not null)
+        {
+            return true;
+        }
+        if ((property.ObjectCreationHandling ?? contract.PreferredPropertyObjectCreationHandling) != JsonObjectCreationHandling.Populate ||
+            property.PropertyType.IsValueType)
+        {
+            return false;
+        }
+        JsonTypeInfo target = s_inputOptions.GetTypeInfo(property.PropertyType);
+        return target.Kind == JsonTypeInfoKind.Object || target.CreateObject is not null;
     }
 
-    private TypescriptExporter ExportField(FieldInfo field)
+    private void ExportMembers(Type type, MemberInfo[]? inputs)
     {
-        if (!field.IsIgnore())
+        IEnumerable<MemberInfo> members = inputs ?? type.GetProperties(MemberFlags)
+            .Cast<MemberInfo>().Concat(type.GetFields(MemberFlags)).Where(member => !member.IsIgnore());
+        foreach (MemberInfo member in members)
         {
-            ExportComments(field);
-            ExportVariable(field, field.FieldType);
+            if (member is PropertyInfo property && !property.IsAbstract())
+            {
+                ExportComments(property);
+                ExportVariable(property, property.PropertyType);
+            }
+            else if (member is FieldInfo field)
+            {
+                ExportComments(field);
+                ExportVariable(field, field.FieldType);
+            }
         }
-        return this;
     }
 
     private TypescriptExporter ExportMethods(Type type)
@@ -485,6 +514,14 @@ public class TypescriptExporter : TypeExporter<Type>
         return this;
     }
 
+    private static string PropertyKey(MemberInfo member)
+    {
+        string name = member.PropertyName();
+        return name.Length > 0 && !char.IsDigit(name[0]) && name.All(c => char.IsLetterOrDigit(c) || c is '_' or '$')
+            ? name
+            : JsonSerializer.Serialize(name);
+    }
+
     private TypescriptExporter ExportVariable(MemberInfo member, Type type)
     {
         Type actualType;
@@ -510,7 +547,7 @@ public class TypescriptExporter : TypeExporter<Type>
         _writer.SOL();
         {
             _writer.Variable(
-                member.PropertyName(),
+                PropertyKey(member),
                 DataType(actualType),
                 nullable: isNullable
             );
@@ -610,7 +647,7 @@ public class TypescriptExporter : TypeExporter<Type>
         _writer.SOL();
         {
             _writer.Variable(
-                member.PropertyName(),
+                PropertyKey(member),
                 isNullable,
                 vocab.Strings()
             );
@@ -623,7 +660,7 @@ public class TypescriptExporter : TypeExporter<Type>
         _writer.SOL();
         {
             _writer.Variable(
-                member.PropertyName(),
+                PropertyKey(member),
                 vocabType.Name,
                 type.IsArray,
                 isNullable
