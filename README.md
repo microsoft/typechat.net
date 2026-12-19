@@ -60,6 +60,11 @@ deserialization or manually supplied schemas.
 
 ### Accessing failed output
 
+The JSON validator rejects numbers that overflow their destination `float` or `double`,
+including nullable values and numbers inside collections. For example, `1e39` is finite
+as a `double` but fails for a `float`. The translator uses the existing `MaxRepairAttempts`
+budget for these failures (one repair by default). Custom number converters take precedence.
+
 Failed validator results expose optional `FailureInfo` through `Result<T>.Failure`.
 `FailureInfo.Value` is an unvalidated `object`, not a value guaranteed to conform to `T`.
 Check `HasValue` to distinguish unavailable data from explicit `null`, `false`, `0`, or empty strings.
@@ -353,6 +358,19 @@ For Azure, prefer a v1 endpoint such as
 deployment name. Switching between the v1 APIs preserves the v1 path. For older resource-scoped
 Azure endpoints, enabling Responses also requires an `ApiVersion` that supports Responses,
 such as `2025-04-01-preview`; the legacy default API version is not suitable.
+
+### Temperature
+
+The built-in REST `LanguageModel` sends `temperature: 0` by default. If a model
+does not support temperature, omit the field entirely on Chat Completions or Responses:
+
+```cs
+var settings = new TranslationSettings { OmitTemperature = true };
+string text = await model.CompleteAsync("Hello", settings);
+```
+
+Omission takes precedence over a configured finite value. `NaN` and infinities
+raise `ArgumentOutOfRangeException` before a request is sent.
 
 ## Using Semantic Kernel
 You can also access a LanguageModel using the SemanticKernel Kernel object you created using a KernelBuilder.
