@@ -17,3 +17,8 @@ Example classes include:
 * **VectorizedMessageList**: Demonstrates how to use embeddings to select semantically relevant messages as ***context*** in Agent interactions
 
 * **Config**: Simplifies loading configuration for examples from settings files.
+* **ConsoleApp**: Skips blank lines and passes each request without the line ending,
+  preserving other whitespace. Interactive input stops at EOF or on `quit` or `exit`
+  regardless of case and surrounding spaces. In files, those words are requests.
+  By default only `#` and lines starting with `# ` are comments; `#latte` and
+  indented hash lines are requests. Commands such as `@clear` still work in both modes.
