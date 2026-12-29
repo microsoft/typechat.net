@@ -233,7 +233,7 @@ public class TypescriptExporter : TypeExporter<Type>
                 // Constructor binding is specific to the concrete type. Only extend a base
                 // whose inputs are still accepted; otherwise emit the concrete inputs in full.
                 if (inherited.All(pair => inputs.TryGetValue(pair.Key, out var input) &&
-                    input.IsRequired == pair.Value.IsRequired))
+                    CanInheritInput(pair.Key, input, pair.Value)))
                 {
                     foreach (MemberInfo member in inherited.Keys)
                     {
@@ -455,6 +455,39 @@ public class TypescriptExporter : TypeExporter<Type>
         return target.Kind == JsonTypeInfoKind.Object || target.CreateObject is not null;
     }
 
+    private bool CanInheritInput(MemberInfo member, JsonPropertyInfo input, JsonPropertyInfo inherited)
+    {
+        if (input.IsRequired != inherited.IsRequired)
+        {
+            return false;
+        }
+#if NET6_0_OR_GREATER
+        if (input.AssociatedParameter is not null || inherited.AssociatedParameter is not null)
+        {
+            return SameNullability(GetNullability(member, input), GetNullability(member, inherited));
+        }
+#endif
+        return true;
+    }
+
+#if NET6_0_OR_GREATER
+    private NullabilityInfo GetNullability(MemberInfo member, JsonPropertyInfo? input) =>
+        input?.AssociatedParameter?.AttributeProvider is ParameterInfo parameter
+            ? _nullableInfo.Create(parameter)
+            : member is PropertyInfo property ? _nullableInfo.Create(property) : _nullableInfo.Create((FieldInfo)member);
+
+    private static bool SameNullability(NullabilityInfo? left, NullabilityInfo? right)
+    {
+        if (left is null || right is null)
+        {
+            return left == right;
+        }
+        return left.Type == right.Type && left.WriteState == right.WriteState &&
+            SameNullability(left.ElementType, right.ElementType) &&
+            left.GenericTypeArguments.Zip(right.GenericTypeArguments).All(pair => SameNullability(pair.First, pair.Second));
+    }
+#endif
+
     private void ExportMembers(Type type, Dictionary<MemberInfo, JsonPropertyInfo>? inputs)
     {
         IEnumerable<MemberInfo> members = inputs?.Keys ?? type.GetProperties(MemberFlags)
@@ -527,19 +560,18 @@ public class TypescriptExporter : TypeExporter<Type>
     private void ExportVariable(MemberInfo member, Type type, JsonPropertyInfo? input)
     {
 #if NET6_0_OR_GREATER
-        var variable = new TypeUse(input?.AssociatedParameter?.AttributeProvider is ParameterInfo parameter
-            ? _nullableInfo.Create(parameter)
-            : member is PropertyInfo property ? _nullableInfo.Create(property) : _nullableInfo.Create((FieldInfo)member));
+        var variable = new TypeUse(GetNullability(member, input));
 #else
         var variable = new TypeUse(type);
 #endif
-        bool optional = variable.IsNullable && input?.IsRequired != true && !member.IsRequired();
+        bool allowsNull = variable.IsNullable && !member.IsDefined(typeof(RequiredAttribute));
+        bool optional = allowsNull && !(input?.IsRequired ?? member.IsRequired());
         _writer.SOL().Name(PropertyKey(member), optional).Colon().Space();
         if (!variable.Type.IsString() || !ExportJsonVocab(member))
         {
             _writer.Name(DataType(variable));
         }
-        if (variable.IsNullable && input is not null)
+        if (allowsNull && input is not null)
         {
             _writer.Space().Or().Space().Append("null");
         }
@@ -667,14 +699,14 @@ public class TypescriptExporter : TypeExporter<Type>
 
         if (type.IsDictionary(out Type keyType, out Type valueType))
         {
-            TypeUse value = use.Element(valueType, 1);
+            TypeUse value = use.Element(valueType);
             string valueName = DataType(value);
             return $"Record<{MapKeyType(keyType)}, {valueName}{(value.IsNullable ? " | null" : "")}>";
         }
 
         if (type.IsArrayLike(out Type elementType))
         {
-            TypeUse element = use.Element(elementType, 0);
+            TypeUse element = use.Element(elementType);
             string name = DataType(element);
             return (element.IsNullable ? $"({name} | null)" : name) + Typescript.Punctuation.Array;
         }
@@ -733,21 +765,45 @@ public class TypescriptExporter : TypeExporter<Type>
 
 #if NET6_0_OR_GREATER
         private readonly NullabilityInfo? _info;
+        private readonly Type? _shape;
 
         public TypeUse(NullabilityInfo info) : this(info.Type)
         {
             _info = info;
+            _shape = Type.IsGenericType ? Type.GetGenericTypeDefinition() : null;
             IsNullable = IsNullable || info.WriteState == NullabilityState.Nullable;
+        }
+
+        private TypeUse(Type type, Type shape, NullabilityInfo info) : this(type)
+        {
+            _shape = shape;
+            _info = info;
         }
 #endif
 
-        public TypeUse Element(Type type, int argumentIndex)
+        public TypeUse Element(Type type)
         {
 #if NET6_0_OR_GREATER
-            NullabilityInfo? child = _info?.ElementType ?? _info?.GenericTypeArguments.ElementAtOrDefault(argumentIndex);
-            if (child?.Type == type)
+            if (_info?.ElementType is { } arrayElement)
             {
-                return new TypeUse(child);
+                return new TypeUse(arrayElement);
+            }
+            // Resolve the interface on the open declaration: T in StringMap<T> : Dictionary<string, T>
+            // is argument 0, not 1. Keep the binding through nested shapes such as List<T>.
+            if (_shape is not null && (_shape.IsDictionary(out _, out var item) || _shape.IsArrayLike(out item)))
+            {
+                if (item.IsGenericParameter)
+                {
+                    var child = _info.GenericTypeArguments.ElementAtOrDefault(item.GenericParameterPosition);
+                    if (child?.Type == type)
+                    {
+                        return new TypeUse(child);
+                    }
+                }
+                else if (item.ContainsGenericParameters)
+                {
+                    return new TypeUse(type, item, _info);
+                }
             }
 #endif
             return new TypeUse(type);

@@ -61,8 +61,11 @@ deserialization or manually supplied schemas.
 Nullable inputs include `| null` in the generated type. The `?` on a property
 name means it may be omitted: `[JsonRequired] public int? Count { get; set; }`
 becomes `Count: number | null`, while an ordinary nullable integer becomes
-`Count?: number | null`. Nullable array elements and dictionary values retain
-their nullability, too. Reference annotations require the .NET 8 schema target.
+`Count?: number | null`. In contrast, DataAnnotations `[Required]` excludes
+`null` on the annotated member. Constructor-bound inputs use the concrete
+constructor's annotations. Nullable elements and dictionary values retain their
+nullability through inherited generic collection types. Reference annotations
+require the .NET 8 schema target.
 Every line of a `[Comment]` description stays a comment in the generated schema.
 
 ### Chat prompts in 0.3 preview

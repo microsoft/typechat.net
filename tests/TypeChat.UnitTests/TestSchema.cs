@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
 
 namespace Microsoft.TypeChat.Tests;
@@ -144,6 +145,41 @@ public class TestSchema : TypeChatTest
         Assert.Matches(@"interface OrderItem extends Item\s*\{[^}]*Key: number;", schema);
     }
 
+    public class NamedItem(string name)
+    {
+        public string Name { get; } = name;
+    }
+
+    public class DefaultNamedItem(string? name) : NamedItem(name ?? "default") { }
+    public class SameNamedItem(string name) : NamedItem(name) { }
+
+    [Fact]
+    public void DerivedConstructorCanAcceptNullForAnInheritedGetter()
+    {
+        var validator = new TypeValidator<DefaultNamedItem>();
+        string schema = validator.Schema.Schema.Text;
+        Assert.Matches(@"interface NamedItem\s*\{[^}]*Name: string;", schema);
+        Assert.Matches(@"interface DefaultNamedItem\s*\{[^}]*Name\?: string \| null;", schema);
+        Assert.Contains("interface SameNamedItem extends NamedItem", schema);
+        var result = validator.Validate("""{"Name":null}""");
+        Assert.True(result.Success, result.Message);
+        Assert.Equal("default", result.Value.Name);
+    }
+
+    public class NamedBatch(string[] names)
+    {
+        public string[] Names { get; } = names;
+    }
+
+    public class DefaultNamedBatch(string?[] names) : NamedBatch(names.Select(name => name ?? "default").ToArray()) { }
+
+    [Fact]
+    public void InheritedConstructorInputsCompareElementNullability()
+    {
+        var schema = TypescriptExporter.GenerateSchema(typeof(DefaultNamedBatch)).Schema.Text;
+        Assert.Matches(@"interface DefaultNamedBatch\s*\{[^}]*Names: \(string \| null\)\[\];", schema);
+    }
+
     [Fact]
     public void ExportBasic()
     {
@@ -195,6 +231,60 @@ public class TestSchema : TypeChatTest
         Assert.False(validator.Validate("""{"Label":null}""").Success);
         Assert.False(validator.Validate("""{"Count":null}""").Success);
         Assert.False(validator.Validate("""{"Label":null,"Count":null,"Values":["not a number"]}""").Success);
+    }
+
+    public class ConstrainedInputs
+    {
+        [Required] public int? Count { get; set; }
+        [Required, JsonRequired] public string? Name { get; set; }
+        [Required] public string?[]? Tags { get; set; }
+    }
+
+    [Fact]
+    public void RequiredConstraintsExcludeNullOnlyOnTheAnnotatedMember()
+    {
+        var validator = new TypeValidator<ConstrainedInputs>();
+        string schema = validator.Schema.Schema.Text;
+        Assert.Contains("Count: number;", schema);
+        Assert.Contains("Name: string;", schema);
+        Assert.Contains("Tags: (string | null)[];", schema);
+
+        var result = validator.Validate("""{"Count":null,"Name":"item","Tags":[null]}""");
+        Assert.True(result.Success, result.Message);
+        var constraints = new ConstraintsValidator<ConstrainedInputs>();
+        Assert.False(constraints.Validate(result.Value).Success);
+        result.Value.Count = 1;
+        Assert.True(constraints.Validate(result.Value).Success);
+    }
+
+    public class StringMap<T> : Dictionary<string, T> { }
+    public class TaggedList<TTag, TItem> : List<TItem> { }
+    public class GroupMap<T> : Dictionary<string, List<T>> { }
+
+    public class CollectionInputs
+    {
+        public StringMap<string?> Map { get; set; }
+        public TaggedList<string, string?> Values { get; set; }
+        public TaggedList<string?, string> Names { get; set; }
+        public GroupMap<string?> Groups { get; set; }
+    }
+
+    [Fact]
+    public void CollectionAnnotationsFollowTheImplementedInterfaceNotTheDeclaredArgumentOrder()
+    {
+        var validator = new TypeValidator<CollectionInputs>();
+        string schema = validator.Schema.Schema.Text;
+        Assert.Contains("Map: Record<string, string | null>;", schema);
+        Assert.Contains("Values: (string | null)[];", schema);
+        Assert.Contains("Names: string[];", schema);
+        Assert.Contains("Groups: Record<string, (string | null)[]>;", schema);
+        var result = validator.Validate("""
+            {"Map":{"key":null},"Values":[null],"Names":["x"],"Groups":{"group":[null]}}
+            """);
+        Assert.True(result.Success, result.Message);
+        Assert.Null(result.Value.Map["key"]);
+        Assert.Null(Assert.Single(result.Value.Values));
+        Assert.Null(Assert.Single(result.Value.Groups["group"]));
     }
 
     public class DescribedField
