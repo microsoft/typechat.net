@@ -253,6 +253,14 @@ Program program = await translator.TranslateAsync(requestText);
 program.Run(api);
 ```
 
+Typed object arguments distinguish an omitted member from an explicit `null`.
+For example, omitting `Memo` keeps its initializer, while `{"Memo":null}` clears
+a nullable `Memo`. Object binding includes public fields and properties. Null
+literals in a member's collection follow its element or dictionary value type.
+The compiler and interpreter check these literals against the API before calling
+it. Non-nullable and `[Required]` members reject null. Standalone null arguments
+and untyped interpreter callbacks do not gain null support.
+
 ## Microsoft.TypeChat.SemanticKernel ##
 
 TypeChat.SemanticKernel uses [Semantic Kernel 1.0](https://github.com/microsoft/semantic-kernel). It includes classes for:

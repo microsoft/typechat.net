@@ -211,12 +211,14 @@ public partial class ValueExpr : Expression
         }
     }
 
-    internal JsonNode ToJsonNode()
+    internal JsonNode? ToJsonNode()
     {
         switch (Value.ValueKind)
         {
             default:
                 throw new ProgramException(ProgramException.ErrorCode.JsonValueTypeNotSupported, $"{Value.ValueKind}");
+            case JsonValueKind.Null:
+                return null;
             case JsonValueKind.True:
                 return true;
             case JsonValueKind.False:

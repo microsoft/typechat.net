@@ -48,6 +48,7 @@ public class ProgramCompiler
         ArgumentVerify.ThrowIfNull(apiImpl, nameof(apiImpl));
         ArgumentVerify.ThrowIfNull(program, nameof(program));
 
+        new ObjectNullValidator(_apiTypeInfo).Visit(program);
         Clear();
 
         _apiImpl = LinqExpression.Constant(apiImpl);
@@ -206,12 +207,8 @@ public class ProgramCompiler
         return args;
     }
 
-    private LinqExpression[]? Compile(Expression[] expressions, Type? itemType = null)
+    private LinqExpression[] Compile(Expression[] expressions, Type? itemType = null)
     {
-        if (expressions.Length == 0)
-        {
-            return null;
-        }
         LinqExpression[] items = new LinqExpression[expressions.Length];
         for (int i = 0; i < expressions.Length; ++i)
         {
@@ -219,6 +216,10 @@ public class ProgramCompiler
             if (itemType is not null)
             {
                 items[i] = CastFromJsonObject(items[i], itemType);
+            }
+            else if (items[i].Type.IsValueType)
+            {
+                items[i] = LinqExpression.Convert(items[i], typeof(object));
             }
         }
         return items;
@@ -230,6 +231,8 @@ public class ProgramCompiler
         {
             default:
                 throw new ProgramException(ProgramException.ErrorCode.JsonValueTypeNotSupported, $"{expr.Value.ValueKind}");
+            case JsonValueKind.Null:
+                return LinqExpression.Constant(null);
             case JsonValueKind.True:
                 return LinqExpression.Constant(true);
             case JsonValueKind.False:
@@ -256,10 +259,14 @@ public class ProgramCompiler
     private BlockExpression Compile(ObjectExpr expr)
     {
         var block = BeginBlock();
+        var jsonObjExpr = LinqExpression.Variable(typeof(JsonObject));
         {
             MethodCallExpression addJsonPropertyExpr = null;
             JsonObject jsonObj = new JsonObject();
-            var jsonObjExpr = LinqExpression.Constant(jsonObj);
+            // Array and object properties are attached at run time, so each invocation
+            // needs its own copy of the literal properties.
+            var clone = LinqExpression.Call(LinqExpression.Constant(jsonObj), nameof(JsonNode.DeepClone), Type.EmptyTypes);
+            block.Add(LinqExpression.Assign(jsonObjExpr, LinqExpression.Convert(clone, typeof(JsonObject))));
 
             foreach (var property in expr.Value)
             {
@@ -302,7 +309,7 @@ public class ProgramCompiler
             }
             block.Add(jsonObjExpr);
         }
-        return EndBlock(block);
+        return LinqExpression.Block(new[] { jsonObjExpr }, block);
     }
 
     private ParameterExpression AddVariable(Type type, string name)
@@ -332,7 +339,7 @@ public class ProgramCompiler
         return CastToJsonNode(callExpr, method.ReturnType.ParameterType);
     }
 
-    private MethodCallExpression AddJsonProperty(ConstantExpression jsonObj, string name, LinqExpression value)
+    private MethodCallExpression AddJsonProperty(ParameterExpression jsonObj, string name, LinqExpression value)
     {
         return LinqExpression.Call(
             CompilerApi.AddNodeMethod.Method,
@@ -431,7 +438,7 @@ public class ProgramCompiler
 
         public static object? Deserialize(JsonObject obj, Type type)
         {
-            return JsonSerializer.Deserialize(obj, type);
+            return JsonSerializer.Deserialize(obj, type, JsonProgramConvertor.ArgumentOptions);
         }
 
         public static JsonNode Serialize(object obj)

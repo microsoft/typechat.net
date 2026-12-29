@@ -1,6 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
 using System.ComponentModel.DataAnnotations;
+using System.Runtime.Loader;
 using System.Text.Json.Serialization;
 
 namespace Microsoft.TypeChat.Tests;
@@ -370,6 +371,28 @@ public class TestSchema : TypeChatTest
         Assert.Contains("Lookup: Record<number, string | null>;", schema);
         Assert.Contains("Nested: ((string | null)[] | null)[];", schema);
         Assert.Contains("NonNullElements: (string[] | null)[];", schema);
+    }
+
+    [Fact]
+    public void InMemoryCollectionsRetainReflectedBaseAndUseSiteAnnotations()
+    {
+        var context = new AssemblyLoadContext("in-memory schemas", isCollectible: true);
+        try
+        {
+            using var stream = File.OpenRead(typeof(TestSchema).Assembly.Location);
+            var assembly = context.LoadFromStream(stream);
+            using var writer = new StringWriter();
+            var exporter = new TypescriptExporter(writer) { IncludeSubclasses = false };
+            exporter.Export(assembly.GetType(typeof(DerivedCollections).FullName, throwOnError: true));
+            exporter.Export(assembly.GetType(typeof(InterfaceCollections).FullName, throwOnError: true));
+            string schema = writer.ToString();
+            Assert.Contains("Groups: Record<number, (string | null)[] | null>;", schema);
+            Assert.Contains("Nested: (string | null)[][];", schema);
+        }
+        finally
+        {
+            context.Unload();
+        }
     }
 
     public class DescribedField

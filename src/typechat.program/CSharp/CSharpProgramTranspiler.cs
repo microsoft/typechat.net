@@ -73,6 +73,7 @@ public class CSharpProgramTranspiler
     {
         ArgumentVerify.ThrowIfNull(program, nameof(program));
 
+        new ObjectNullValidator(_apiTypeInfo).Visit(program);
         var (buffer, writer) = BeginBlock();
         {
             _minIndent = 1;
@@ -227,6 +228,8 @@ public class CSharpProgramTranspiler
         {
             default:
                 throw new ProgramException(ProgramException.ErrorCode.JsonValueTypeNotSupported, $"{expr.Value.ValueKind}");
+            case JsonValueKind.Null:
+                return "null";
             case JsonValueKind.True:
                 return CSharpLang.Types.True;
             case JsonValueKind.False:
@@ -367,7 +370,8 @@ public class CSharpProgramTranspiler
         {
             string targetType = type.Name;
             writer.Cast(targetType);
-            writer.StaticCall("JsonSerializer.Deserialize", jsonObj, CSharpLang.TypeOf(targetType));
+            writer.StaticCall("JsonSerializer.Deserialize", jsonObj, CSharpLang.TypeOf(targetType),
+                "new JsonSerializerOptions { IncludeFields = true }");
         }
     }
 

@@ -10,6 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Microsoft.TypeChat.Program" />
     <Compile Include="..\typechat\ArgumentVerify.cs" Link="ArgumentVerify.cs" />
     <Compile Include="..\typechat\StringEx.cs" Link="StringEx.cs" />
     <Compile Include="..\typechat\ListEx.cs" Link="ListEx.cs" />

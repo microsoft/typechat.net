@@ -36,6 +36,7 @@ public class ProgramInterpreter
         ArgumentVerify.ThrowIfNull(program, nameof(program));
         ArgumentVerify.ThrowIfNull(callHandler, nameof(callHandler));
 
+        new ObjectNullValidator((callHandler.Target as Api)?.TypeInfo).Visit(program);
         Clear();
 
         _callHandler = callHandler;
@@ -61,6 +62,7 @@ public class ProgramInterpreter
         ArgumentVerify.ThrowIfNull(program, nameof(program));
         ArgumentVerify.ThrowIfNull(callHandlerAsync, nameof(callHandlerAsync));
 
+        new ObjectNullValidator((callHandlerAsync.Target as Api)?.TypeInfo).Visit(program);
         Clear();
         _callHandlerAsync = callHandlerAsync;
 
@@ -188,6 +190,8 @@ public class ProgramInterpreter
         {
             default:
                 throw new ProgramException(ProgramException.ErrorCode.JsonValueTypeNotSupported, $"{expr.Value.ValueKind}");
+            case JsonValueKind.Null:
+                return null;
             case JsonValueKind.True:
                 return true;
             case JsonValueKind.False:

@@ -8,6 +8,7 @@ namespace Microsoft.TypeChat;
 internal class JsonProgramConvertor : JsonConverter<Program>
 {
     internal static readonly JsonSerializerOptions Options = JsonSerializerTypeValidator.DefaultOptions();
+    internal static readonly JsonSerializerOptions ArgumentOptions = new(JsonSerializerOptions.Default) { IncludeFields = true };
 
     private static readonly ProgramParser s_defaultParser = new ProgramParser();
 

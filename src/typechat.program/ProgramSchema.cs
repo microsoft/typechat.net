@@ -90,6 +90,7 @@ public partial class ResultReference : Expression
 /// - string
 /// - number
 /// - boolean
+/// - null in nullable members of typed object arguments
 /// </summary>
 public partial class ValueExpr : Expression
 {

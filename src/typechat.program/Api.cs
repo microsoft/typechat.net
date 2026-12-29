@@ -137,7 +137,7 @@ public class Api
         {
             if (expectedType != typeof(JsonObject))
             {
-                return JsonSerializer.Deserialize(jsonObj, expectedType);
+                return JsonSerializer.Deserialize(jsonObj, expectedType, JsonProgramConvertor.ArgumentOptions);
             }
             return arg;
         }

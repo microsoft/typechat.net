@@ -73,9 +73,7 @@ public class TypescriptExporter : TypeExporter<Type>
     private readonly TypescriptWriter _writer;
     private readonly HashSet<Type> _nonExportTypes;
     private TypescriptVocabExporter? _vocabExporter;
-#if NET6_0_OR_GREATER
-    private NullabilityInfoContext _nullableInfo;
-#endif
+    private TypeUseContext _types = new();
     private VocabCollection _usedVocabs;
     private readonly JsonPolymorphismSettings _polymorphism;
     private bool _exportingApi;
@@ -99,9 +97,6 @@ public class TypescriptExporter : TypeExporter<Type>
             typeof(Task)
         };
         _polymorphism = new JsonPolymorphismSettings();
-#if NET6_0_OR_GREATER
-        _nullableInfo = new NullabilityInfoContext();
-#endif
     }
 
     /// <summary>
@@ -171,9 +166,7 @@ public class TypescriptExporter : TypeExporter<Type>
         _writer.Clear();
         _vocabExporter?.Clear();
 
-#if NET6_0_OR_GREATER
-        _nullableInfo = new NullabilityInfoContext();
-#endif
+        _types = new TypeUseContext();
     }
 
     public override void ExportPending()
@@ -464,18 +457,13 @@ public class TypescriptExporter : TypeExporter<Type>
 #if NET6_0_OR_GREATER
         if (input.AssociatedParameter is not null || inherited.AssociatedParameter is not null)
         {
-            return SameNullability(GetNullability(member, input), GetNullability(member, inherited));
+            return SameNullability(_types.GetNullability(member, input), _types.GetNullability(member, inherited));
         }
 #endif
         return true;
     }
 
 #if NET6_0_OR_GREATER
-    private NullabilityInfo GetNullability(MemberInfo member, JsonPropertyInfo? input) =>
-        input?.AssociatedParameter?.AttributeProvider is ParameterInfo parameter
-            ? _nullableInfo.Create(parameter)
-            : member is PropertyInfo property ? _nullableInfo.Create(property) : _nullableInfo.Create((FieldInfo)member);
-
     private static bool SameNullability(NullabilityInfo? left, NullabilityInfo? right)
     {
         if (left is null || right is null)
@@ -529,7 +517,7 @@ public class TypescriptExporter : TypeExporter<Type>
                 ExportParameter(parameter, i, parameters.Length);
             }
         }
-        _writer.EndMethodDeclare(NullableDataType(ApiType(methodInfo.ReturnParameter)));
+        _writer.EndMethodDeclare(NullableDataType(_types.Parameter(methodInfo.ReturnParameter)));
         return this;
     }
 
@@ -559,12 +547,8 @@ public class TypescriptExporter : TypeExporter<Type>
 
     private void ExportVariable(MemberInfo member, Type type, JsonPropertyInfo? input)
     {
-#if NET6_0_OR_GREATER
-        var variable = new TypeUse(GetNullability(member, input));
-#else
-        var variable = new TypeUse(type);
-#endif
-        bool allowsNull = variable.IsNullable && !member.IsDefined(typeof(RequiredAttribute));
+        var variable = _types.Member(member, type, input);
+        bool allowsNull = variable.AllowsNull(member);
         bool optional = allowsNull && !(input?.IsRequired ?? member.IsRequired());
         _writer.SOL().Name(PropertyKey(member), optional).Colon().Space();
         if (!variable.Type.IsString() || !ExportJsonVocab(member))
@@ -578,23 +562,9 @@ public class TypescriptExporter : TypeExporter<Type>
         _writer.EOS();
     }
 
-    private TypeUse ApiType(ParameterInfo parameter)
-    {
-#if NET6_0_OR_GREATER
-        var info = _nullableInfo.Create(parameter);
-        if (info.Type.IsTask() && info.GenericTypeArguments.Length == 1)
-        {
-            info = info.GenericTypeArguments[0];
-        }
-        return new TypeUse(info);
-#else
-        return new TypeUse(parameter.ParameterType);
-#endif
-    }
-
     private void ExportParameter(ParameterInfo parameter, int i, int count)
     {
-        var type = ApiType(parameter);
+        var type = _types.Parameter(parameter);
         _writer.Parameter(parameter.Name, DataType(type), i, count, nullable: type.IsNullable);
         AddPending(parameter.ParameterType);
     }

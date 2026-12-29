@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Text.Json.Serialization.Metadata;
 #if NET6_0_OR_GREATER
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -8,11 +9,49 @@ using System.Reflection.PortableExecutable;
 
 namespace Microsoft.TypeChat.Schema;
 
+// Share the declared input types between schema generation and program validation.
+internal sealed class TypeUseContext
+{
+#if NET6_0_OR_GREATER
+    private readonly NullabilityInfoContext _context = new();
+
+    public NullabilityInfo GetNullability(MemberInfo member, JsonPropertyInfo? input) =>
+        input?.AssociatedParameter?.AttributeProvider is ParameterInfo parameter
+            ? _context.Create(parameter)
+            : member is PropertyInfo property ? _context.Create(property) : _context.Create((FieldInfo)member);
+#endif
+
+    public TypeUse Member(MemberInfo member, Type type, JsonPropertyInfo? input)
+    {
+#if NET6_0_OR_GREATER
+        return new TypeUse(GetNullability(member, input));
+#else
+        return new TypeUse(type);
+#endif
+    }
+
+    public TypeUse Parameter(ParameterInfo parameter)
+    {
+#if NET6_0_OR_GREATER
+        var info = _context.Create(parameter);
+        if (info.Type.IsTask() && info.GenericTypeArguments.Length == 1)
+        {
+            info = info.GenericTypeArguments[0];
+        }
+        return new TypeUse(info);
+#else
+        return new TypeUse(parameter.ParameterType);
+#endif
+    }
+}
+
 // The same CLR type can have different nullability at each use, including inside collections.
 internal readonly struct TypeUse
 {
     public Type Type { get; }
     public bool IsNullable { get; }
+
+    public bool AllowsNull(MemberInfo member) => IsNullable && !member.IsDefined(typeof(RequiredAttribute));
 
     public TypeUse(Type type)
     {
