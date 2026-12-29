@@ -37,6 +37,9 @@ The example ships with the official Microsoft logo (`microsoft-logo.png`, source
 - Batch: pass an input file whose lines are image paths/urls, e.g. `dotnet run -- input.txt`.
   The bundled [input.txt](./input.txt) points at `microsoft-logo.png`.
 
+The example trims surrounding whitespace from image locations in both modes.
+Spaces within a local file path are preserved.
+
 ## OpenAI Responses API
 
 The built-in `LanguageModel` also supports the OpenAI **Responses API**. It is selected automatically when

@@ -21,18 +21,18 @@ public class MultimodalApp : ConsoleApp
     private readonly JsonTranslator<ImageResponse> _translator;
 
     public MultimodalApp()
+        : this(new LanguageModel(Config.LoadOpenAI()))
     {
-        OpenAIConfig config = Config.LoadOpenAI();
+    }
 
-        // TIP: To use the OpenAI Responses API instead of Chat Completions, either point
-        // config.Endpoint at a url whose path ends with /responses, or force it explicitly:
-        //   config.UseResponsesApi = true;
-
-        _translator = new JsonTranslator<ImageResponse>(new LanguageModel(config));
+    public MultimodalApp(ILanguageModel model)
+    {
+        _translator = new JsonTranslator<ImageResponse>(model);
     }
 
     public override async Task ProcessInputAsync(string input, CancellationToken cancelToken)
     {
+        input = input.Trim();
         PromptImage image = IsUrl(input) ?
                             new PromptImage(input, ImageDetail.Auto) :
                             PromptImage.FromFile(input);

@@ -1,5 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using Multimodal;
+
 namespace Microsoft.TypeChat.UnitTests;
 
 [CollectionDefinition(nameof(ConsoleTests), DisableParallelization = true)]
@@ -72,5 +74,20 @@ public class TestConsoleApp
         Assert.Equal(["clear"], app.Commands);
         Assert.Contains(">  # indented\t" + Environment.NewLine, output.ToString());
         Assert.DoesNotContain("# comment", output.ToString());
+    }
+
+    [Theory]
+    [InlineData("https://example.invalid/image.png")]
+    [InlineData("microsoft-logo.png")]
+    public async Task MultimodalExampleTrimsImageLocationsBeforeInterpretingThem(string location)
+    {
+        var model = new RecordingModel("""{"caption":"image","objects":[],"colors":[],"containsText":false}""");
+        var app = new MultimodalApp(model);
+
+        await app.ProcessInputAsync($" \t{location}\t ", default);
+
+        var section = Assert.IsAssignableFrom<IMultimodalPromptSection>(Assert.Single(model.Calls).Last().Original);
+        var image = Assert.Single(section.ContentParts, part => part.IsImage).Image;
+        Assert.Equal(location == "microsoft-logo.png" ? PromptImage.FromFile(location).Url : location, image.Url);
     }
 }
