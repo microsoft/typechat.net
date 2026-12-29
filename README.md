@@ -58,6 +58,13 @@ For example, if an invoice constructor binds `Quantity` but `Total` is calculate
 from it, the model is asked for `Quantity`, not `Total`. This does not change
 deserialization or manually supplied schemas.
 
+Nullable inputs include `| null` in the generated type. The `?` on a property
+name means it may be omitted: `[JsonRequired] public int? Count { get; set; }`
+becomes `Count: number | null`, while an ordinary nullable integer becomes
+`Count?: number | null`. Nullable array elements and dictionary values retain
+their nullability, too. Reference annotations require the .NET 8 schema target.
+Every line of a `[Comment]` description stays a comment in the generated schema.
+
 ### Chat prompts in 0.3 preview
 
 `JsonTranslator<T>` now sends its schema and JSON output instructions as one **system** message.

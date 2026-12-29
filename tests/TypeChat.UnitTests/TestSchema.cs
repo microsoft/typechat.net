@@ -51,7 +51,7 @@ public class TestSchema : TypeChatTest
         Assert.Contains("units: number;", schema);
         Assert.Contains("Id: number;", schema);
         Assert.Contains("Included: number;", schema);
-        Assert.Contains("\"delivery-note\"?: string;", schema);
+        Assert.Contains("\"delivery-note\"?: string | null;", schema);
         Assert.Contains("Priority: number;", schema);
         foreach (string name in new[] { "Quantity", "Total", "Revision", "Code", "Ignored", "OutputOnly" })
         {
@@ -158,6 +158,56 @@ public class TestSchema : TypeChatTest
         Assert.True(lines.ContainsSubstring("coffee", "CoffeeOrder[]"));
         Assert.True(lines.ContainsSubstring("desserts", "DessertOrder[]"));
         Assert.True(lines.ContainsSubstring("fruits", "FruitOrder[]"));
+    }
+
+    public class NullableInputs
+    {
+        [JsonRequired]
+        public int? Count { get; set; }
+        public required string? Label { get; init; }
+        public int? Optional;
+        public int?[] Values { get; set; }
+        public List<string?[]?>? Rows { get; set; }
+        public Dictionary<string, int?> Map { get; set; }
+        [JsonVocab("red | blue")]
+        public string? Color { get; set; }
+    }
+
+    [Fact]
+    public void RequiredPresenceIsIndependentOfNullableValues()
+    {
+        var validator = new TypeValidator<NullableInputs>();
+        string schema = validator.Schema.Schema.Text;
+        Assert.Contains("Count: number | null;", schema);
+        Assert.Contains("Label: string | null;", schema);
+        Assert.Contains("Optional?: number | null;", schema);
+        Assert.Contains("Values: (number | null)[];", schema);
+        Assert.Contains("Rows?: ((string | null)[] | null)[] | null;", schema);
+        Assert.Contains("Map: Record<string, number | null>;", schema);
+        Assert.Contains("Color?: 'red' | 'blue' | null;", schema);
+
+        var result = validator.Validate("""
+            {"Count":null,"Label":null,"Values":[null,3],"Rows":[null,["x",null]],"Map":{"key":null},"Color":null}
+            """);
+        Assert.True(result.Success, result.Message);
+        Assert.Null(result.Value.Values[0]);
+        Assert.Null(result.Value.Rows[1][1]);
+        Assert.False(validator.Validate("""{"Label":null}""").Success);
+        Assert.False(validator.Validate("""{"Count":null}""").Success);
+        Assert.False(validator.Validate("""{"Label":null,"Count":null,"Values":["not a number"]}""").Success);
+    }
+
+    public class DescribedField
+    {
+        [Comment("coordinate\r\nunit: string;\rsecond\nthird\u2028fourth\u2029fifth")]
+        public int X { get; set; }
+    }
+
+    [Fact]
+    public void MultilineDescriptionsCannotDeclareFields()
+    {
+        string schema = TypescriptExporter.GenerateSchema(typeof(DescribedField)).Schema.Text;
+        Assert.Contains("  // coordinate\n  // unit: string;\n  // second\n  // third\n  // fourth\n  // fifth\n  X: number;", schema);
     }
 
     [Fact]

@@ -78,7 +78,16 @@ public class TypescriptWriter
     {
         if (!string.IsNullOrEmpty(text))
         {
-            Append(CodeLanguage.Punctuation.Comment).Space().Append(text).EOL();
+            // TypeScript also ends a line comment at a Unicode line or paragraph separator.
+            string[] lines = text.Replace("\r\n", "\n").Split('\r', '\n', '\u2028', '\u2029');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (i > 0)
+                {
+                    SOL();
+                }
+                Append(CodeLanguage.Punctuation.Comment).Space().Append(lines[i]).EOL();
+            }
         }
         return this;
     }

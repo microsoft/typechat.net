@@ -172,7 +172,7 @@ public class TypescriptExporter : TypeExporter<Type>
         _vocabExporter?.Clear();
 
 #if NET6_0_OR_GREATER
-        _nullableInfo = null;
+        _nullableInfo = new NullabilityInfoContext();
 #endif
     }
 
@@ -221,7 +221,7 @@ public class TypescriptExporter : TypeExporter<Type>
             return this;
         }
 
-        MemberInfo[]? inputs = GetInputMembers(type);
+        var inputs = GetInputMembers(type);
         Type? baseClass = type.BaseClass();
         string baseClassName = null;
         if (baseClass is not null)
@@ -232,9 +232,13 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 // Constructor binding is specific to the concrete type. Only extend a base
                 // whose inputs are still accepted; otherwise emit the concrete inputs in full.
-                if (inherited.All(inputs.Contains))
+                if (inherited.All(pair => inputs.TryGetValue(pair.Key, out var input) &&
+                    input.IsRequired == pair.Value.IsRequired))
                 {
-                    inputs = inputs.Except(inherited).ToArray();
+                    foreach (MemberInfo member in inherited.Keys)
+                    {
+                        inputs.Remove(member);
+                    }
                 }
                 else
                 {
@@ -411,7 +415,7 @@ public class TypescriptExporter : TypeExporter<Type>
         return this;
     }
 
-    private MemberInfo[]? GetInputMembers(Type type)
+    private Dictionary<MemberInfo, JsonPropertyInfo>? GetInputMembers(Type type)
     {
         // API return types and non-object contracts use the existing reflection export.
         if (_exportingApi || type.ContainsGenericParameters)
@@ -424,10 +428,8 @@ public class TypescriptExporter : TypeExporter<Type>
             return null;
         }
         return contract.Properties
-            .Where(property => IsInput(property, contract))
-            .Select(property => property.AttributeProvider)
-            .OfType<MemberInfo>()
-            .ToArray();
+            .Where(property => property.AttributeProvider is MemberInfo && IsInput(property, contract))
+            .ToDictionary(property => (MemberInfo)property.AttributeProvider);
     }
 
     private static bool IsInput(JsonPropertyInfo property, JsonTypeInfo contract)
@@ -453,21 +455,21 @@ public class TypescriptExporter : TypeExporter<Type>
         return target.Kind == JsonTypeInfoKind.Object || target.CreateObject is not null;
     }
 
-    private void ExportMembers(Type type, MemberInfo[]? inputs)
+    private void ExportMembers(Type type, Dictionary<MemberInfo, JsonPropertyInfo>? inputs)
     {
-        IEnumerable<MemberInfo> members = inputs ?? type.GetProperties(MemberFlags)
+        IEnumerable<MemberInfo> members = inputs?.Keys ?? type.GetProperties(MemberFlags)
             .Cast<MemberInfo>().Concat(type.GetFields(MemberFlags)).Where(member => !member.IsIgnore());
         foreach (MemberInfo member in members)
         {
             if (member is PropertyInfo property && !property.IsAbstract())
             {
                 ExportComments(property);
-                ExportVariable(property, property.PropertyType);
+                ExportVariable(property, property.PropertyType, inputs?[member]);
             }
             else if (member is FieldInfo field)
             {
                 ExportComments(field);
-                ExportVariable(field, field.FieldType);
+                ExportVariable(field, field.FieldType, inputs?[member]);
             }
         }
     }
@@ -522,38 +524,26 @@ public class TypescriptExporter : TypeExporter<Type>
             : JsonSerializer.Serialize(name);
     }
 
-    private TypescriptExporter ExportVariable(MemberInfo member, Type type)
+    private void ExportVariable(MemberInfo member, Type type, JsonPropertyInfo? input)
     {
-        Type actualType;
-        bool isNullable;
-        if (type.IsValueType)
+#if NET6_0_OR_GREATER
+        var variable = new TypeUse(input?.AssociatedParameter?.AttributeProvider is ParameterInfo parameter
+            ? _nullableInfo.Create(parameter)
+            : member is PropertyInfo property ? _nullableInfo.Create(property) : _nullableInfo.Create((FieldInfo)member));
+#else
+        var variable = new TypeUse(type);
+#endif
+        bool optional = variable.IsNullable && input?.IsRequired != true && !member.IsRequired();
+        _writer.SOL().Name(PropertyKey(member), optional).Colon().Space();
+        if (!variable.Type.IsString() || !ExportJsonVocab(member))
         {
-            Type? nullableType = type.GetNullableValueType();
-            isNullable = nullableType is not null;
-            actualType = isNullable ? nullableType : type;
+            _writer.Name(DataType(variable));
         }
-        else
+        if (variable.IsNullable && input is not null)
         {
-            actualType = type;
-            isNullable = IsNullableRef(member);
+            _writer.Space().Or().Space().Append("null");
         }
-
-        if (actualType.IsString() &&
-            ExportJsonVocab(member, actualType, isNullable))
-        {
-            return this;
-        }
-
-        _writer.SOL();
-        {
-            _writer.Variable(
-                PropertyKey(member),
-                DataType(actualType),
-                nullable: isNullable
-            );
-        }
-        _writer.EOL();
-        return this;
+        _writer.EOS();
     }
 
     private TypescriptExporter ExportParameter(ParameterInfo parameter, int i, int count)
@@ -583,7 +573,7 @@ public class TypescriptExporter : TypeExporter<Type>
         return this;
     }
 
-    private bool ExportJsonVocab(MemberInfo member, Type type, bool isNullable)
+    private bool ExportJsonVocab(MemberInfo member)
     {
         JsonVocabAttribute? vocabAttr = member.JsonVocabAttribute();
         if (vocabAttr is null)
@@ -616,7 +606,7 @@ public class TypescriptExporter : TypeExporter<Type>
                 // No vocab
                 throw new SchemaException(SchemaException.ErrorCode.VocabNotFound, $"Vocabulary {vocabAttr.Name} not found");
             }
-            ExportVocabInline(member, isNullable, vocab);
+            _writer.Literals(vocab.Strings());
         }
         else
         {
@@ -625,7 +615,8 @@ public class TypescriptExporter : TypeExporter<Type>
                 // No vocab
                 SchemaException.ThrowVocabNotFound(vocabAttr.Name);
             }
-            ExportVocabType(member, type, vocabType, isNullable);
+            _writer.Name(vocabType.Name);
+            _vocabExporter.AddPending(vocabType);
         }
 
         if (!vocabAttr.HasPropertyName)
@@ -640,35 +631,6 @@ public class TypescriptExporter : TypeExporter<Type>
         }
 
         return true;
-    }
-
-    private void ExportVocabInline(MemberInfo member, bool isNullable, IVocab vocab)
-    {
-        _writer.SOL();
-        {
-            _writer.Variable(
-                PropertyKey(member),
-                isNullable,
-                vocab.Strings()
-            );
-        }
-        _writer.EOL();
-    }
-
-    private void ExportVocabType(MemberInfo member, Type type, NamedVocab vocabType, bool isNullable)
-    {
-        _writer.SOL();
-        {
-            _writer.Variable(
-                PropertyKey(member),
-                vocabType.Name,
-                type.IsArray,
-                isNullable
-            );
-        }
-        _writer.EOL();
-
-        _vocabExporter.AddPending(vocabType);
     }
 
     protected virtual TypescriptExporter ExportDiscriminator(Type type)
@@ -693,27 +655,28 @@ public class TypescriptExporter : TypeExporter<Type>
         return this;
     }
 
-    private string DataType(Type type)
+    private string DataType(Type type) => DataType(new TypeUse(type));
+
+    private string DataType(TypeUse use)
     {
+        Type type = use.Type;
         if (type.IsTask())
         {
-            type = type.GetGenericType() ?? typeof(void);
-        }
-
-        Type? nullableValueType = type.GetNullableValueType();
-        if (nullableValueType is not null)
-        {
-            type = nullableValueType;
+            return DataType(type.GetGenericType() ?? typeof(void));
         }
 
         if (type.IsDictionary(out Type keyType, out Type valueType))
         {
-            return DataTypeMap(keyType, valueType);
+            TypeUse value = use.Element(valueType, 1);
+            string valueName = DataType(value);
+            return $"Record<{MapKeyType(keyType)}, {valueName}{(value.IsNullable ? " | null" : "")}>";
         }
 
         if (type.IsArrayLike(out Type elementType))
         {
-            return DataType(elementType) + Typescript.Punctuation.Array;
+            TypeUse element = use.Element(elementType, 0);
+            string name = DataType(element);
+            return (element.IsNullable ? $"({name} | null)" : name) + Typescript.Punctuation.Array;
         }
 
         string? typeName = null;
@@ -731,11 +694,6 @@ public class TypescriptExporter : TypeExporter<Type>
             AddPending(type);
         }
         return typeName;
-    }
-
-    private string DataTypeMap(Type keyType, Type valueType)
-    {
-        return $"Record<{MapKeyType(keyType)}, {DataType(valueType)}>";
     }
 
     private static string MapKeyType(Type keyType)
@@ -761,39 +719,39 @@ public class TypescriptExporter : TypeExporter<Type>
         return typeName;
     }
 
-    private bool IsNullableRef(MemberInfo member)
+    // The same CLR type can have different nullability at each use, including inside collections.
+    private readonly struct TypeUse
     {
-        if (member is PropertyInfo p)
-        {
-            return IsNullableRef(p);
-        }
-        else if (member is FieldInfo f)
-        {
-            return IsNullableRef(f);
-        }
-        return false;
-    }
+        public Type Type { get; }
+        public bool IsNullable { get; }
 
-    private bool IsNullableRef(PropertyInfo prop)
-    {
-#if NET6_0_OR_GREATER
-        var info = _nullableInfo.Create(prop);
-        return info.WriteState == NullabilityState.Nullable;
-#else
-        // In runtimes older than net6.0, we only support nullable value types (nullable reference types unsupported).
-        return prop.PropertyType.IsNullableValueType();
-#endif
-    }
+        public TypeUse(Type type)
+        {
+            Type = type.GetNullableValueType() ?? type;
+            IsNullable = Type != type;
+        }
 
-    private bool IsNullableRef(FieldInfo field)
-    {
 #if NET6_0_OR_GREATER
-        var info = _nullableInfo.Create(field);
-        return info.WriteState == NullabilityState.Nullable;
-#else
-        // In runtimes older than net6.0, we only support nullable value types (nullable reference types unsupported).
-        return field.FieldType.IsNullableValueType();
+        private readonly NullabilityInfo? _info;
+
+        public TypeUse(NullabilityInfo info) : this(info.Type)
+        {
+            _info = info;
+            IsNullable = IsNullable || info.WriteState == NullabilityState.Nullable;
+        }
 #endif
+
+        public TypeUse Element(Type type, int argumentIndex)
+        {
+#if NET6_0_OR_GREATER
+            NullabilityInfo? child = _info?.ElementType ?? _info?.GenericTypeArguments.ElementAtOrDefault(argumentIndex);
+            if (child?.Type == type)
+            {
+                return new TypeUse(child);
+            }
+#endif
+            return new TypeUse(type);
+        }
     }
 
     private bool IsNullableRef(ParameterInfo pinfo)
