@@ -233,18 +233,36 @@ public class TestLanguageModel : TypeChatTest
     [Theory]
     [InlineData("{}")]
     [InlineData("""{"choices":[]}""")]
+    [InlineData("""{"choices":{}}""")]
+    [InlineData("""{"choices":[null]}""")]
     [InlineData("""{"choices":[{}]}""")]
+    [InlineData("""{"choices":[{"message":null}]}""")]
     [InlineData("""{"choices":[{"message":{}}]}""")]
+    [InlineData("""{"choices":[{"message":{"role":false,"content":"hello"}}]}""")]
     [InlineData("""{"choices":[{"message":{"content":null}}]}""")]
     [InlineData("""{"choices":[{"message":{"content":[]}}]}""")]
     public async Task MalformedChatReplyCannotTriggerRepair(string body)
     {
-        var handler = new MockHttpHandler(body);
+        var reply = JsonNode.Parse(body);
+        reply["model"] = "chat-model";
+        reply["usage"] = new JsonObject { ["total_tokens"] = 15 };
+        var choice = reply["choices"] is JsonArray { Count: > 0 } choices ? choices[0] as JsonObject : null;
+        if (choice is not null)
+        {
+            choice["finish_reason"] = "length";
+        }
+        var handler = new MockHttpHandler(reply.ToJsonString());
         using var model = new LanguageModel(MockOpenAIConfig(), client: new HttpClient(handler));
         var translator = new JsonTranslator<SentimentResponse>(model);
 
-        await Assert.ThrowsAsync<JsonException>(() => translator.TranslateAsync("hello"));
+        var error = await Assert.ThrowsAsync<JsonException>(() => translator.TranslateAsync("hello"));
         Assert.Equal(1, handler.RequestCount);
+        var info = Assert.IsType<CompletionInfo>(error.Data[CompletionInfo.ExceptionDataKey]);
+        Assert.Equal("chat-model", info.Model);
+        Assert.Equal(15, info.Usage.TotalTokens);
+        Assert.Equal(handler.JsonResponse, info.Raw.Value.GetRawText());
+        Assert.Equal(choice is null ? null : CompletionFinishReason.Length, info.FinishReason);
+        Assert.False(error.Data.Contains(FailureInfo.ExceptionDataKey));
     }
 
     [Theory]
@@ -445,6 +463,7 @@ public class TestLanguageModel : TypeChatTest
     [InlineData("""{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}""", CompletionFinishReason.Length)]
     [InlineData("""{"status":"failed"}""", CompletionFinishReason.Other)]
     [InlineData("""{"status":"in_progress"}""", CompletionFinishReason.Other)]
+    [InlineData("""{"status":false}""", CompletionFinishReason.Other)]
     [InlineData("""{"status":"completed","incomplete_details":{"reason":"content_filter"}}""", CompletionFinishReason.ContentFilter)]
     [InlineData("""{"incomplete_details":false}""", CompletionFinishReason.Other)]
     [InlineData("""{"error":{}}""", CompletionFinishReason.Other)]
@@ -465,10 +484,38 @@ public class TestLanguageModel : TypeChatTest
         var info = Assert.IsType<CompletionInfo>(error.Data[CompletionInfo.ExceptionDataKey]);
         Assert.Equal(reason, info.FinishReason);
         Assert.Equal(12, info.Usage.TotalTokens);
+        Assert.Equal(handler.JsonResponse, info.Raw.Value.GetRawText());
+    }
+
+    [Theory]
+    [InlineData("""{"type":"output_text"}""")]
+    [InlineData("""{"type":"output_text","text":null}""")]
+    [InlineData("""{"type":"output_text","text":42}""")]
+    public async Task BadTextFragmentRejectsOtherwiseValidJsonAndRetainsBothSides(string fragment)
+    {
+        var config = MockOpenAIConfig(azure: false);
+        config.UseResponsesApi = true;
+        var body = JsonNode.Parse(ResponsesBody("""{"status":"completed"}""", "{\"sentiment\":", "\"positive\"}"));
+        body["output"][0]["content"].AsArray().Insert(1, JsonNode.Parse(fragment));
+        var handler = new MockHttpHandler(body.ToJsonString());
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+        var translator = new JsonTranslator<SentimentResponse>(model);
+
+        var error = await Assert.ThrowsAsync<JsonException>(() => translator.TranslateAsync("hello"));
+        Assert.Equal(1, handler.RequestCount);
+        Assert.DoesNotContain("positive", error.Message);
+        var failure = Assert.IsType<FailureInfo>(error.Data[FailureInfo.ExceptionDataKey]);
+        Assert.False(failure.HasValue);
+        Assert.Equal("""{"sentiment":"positive"}""", failure.ResponseText);
+        var info = Assert.IsType<CompletionInfo>(error.Data[CompletionInfo.ExceptionDataKey]);
+        Assert.Equal(12, info.Usage.TotalTokens);
+        Assert.Equal(handler.JsonResponse, info.Raw.Value.GetRawText());
     }
 
     [Theory]
     [InlineData("""{"status":"completed","output":[]}""")]
+    [InlineData("""{"output":[{"type":"message","status":false,"content":[{"type":"output_text","text":"partial"}]}]}""")]
+    [InlineData("""{"output":[{"type":"message","content":[{"type":"output_text","text":"{"},{"type":"output_text"}]}]}""")]
     [InlineData("""{"output":[{"type":"message","status":"incomplete","content":[{"type":"output_text","text":"{"}]}]}""")]
     [InlineData("""{"status":"incomplete","output":[{"type":"message","content":[{"type":"output_text","text":"{"}]}]}""")]
     public async Task MissingOrTruncatedResponsesTextIsNotRepaired(string body)
@@ -478,7 +525,9 @@ public class TestLanguageModel : TypeChatTest
         var handler = new MockHttpHandler(body);
         using var model = new LanguageModel(config, client: new HttpClient(handler));
 
-        await Assert.ThrowsAsync<JsonException>(() => new JsonTranslator<SentimentResponse>(model).TranslateAsync("hello"));
+        var error = await Assert.ThrowsAsync<JsonException>(() => new JsonTranslator<SentimentResponse>(model).TranslateAsync("hello"));
+        var info = Assert.IsType<CompletionInfo>(error.Data[CompletionInfo.ExceptionDataKey]);
+        Assert.Equal(body, info.Raw.Value.GetRawText());
         Assert.Equal(1, handler.RequestCount);
     }
 

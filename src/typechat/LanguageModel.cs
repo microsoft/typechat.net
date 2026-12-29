@@ -72,7 +72,7 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         var request = CreateRequest(prompt, settings);
         request.temperature = temperature;
         var (response, raw) = await _client.GetJsonResponseWithRawAsync<Request, Response>(_endPoint, request, _config.MaxRetries, _config.MaxPauseMs, _config.ApiTokenProvider, cancelToken).ConfigureAwait(false);
-        return new LanguageModelResponse(response.GetText(), BuildChatInfo(response, raw));
+        return ReadChatCompletion(response, raw);
     }
 
     private static double? GetRequestTemperature(TranslationSettings settings)
@@ -259,17 +259,8 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
     private struct Response
     {
         public string? model { get; set; }
-        public ResponseChoice[] choices { get; set; }
+        public JsonElement choices { get; set; }
         public Usage? usage { get; set; }
-
-        public string GetText()
-        {
-            if (choices is not { Length: > 0 })
-            {
-                throw new JsonException("Chat Completions returned no choices.");
-            }
-            return choices[0].message.content ?? throw new JsonException("Chat Completions returned no message text.");
-        }
     }
 
     // A request message. 'content' is either a string (text only) or an array of
@@ -405,18 +396,6 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         }
     }
 
-    private struct ResponseChoice
-    {
-        public ResponseMessage message { get; set; }
-        public string? finish_reason { get; set; }
-    }
-
-    private struct ResponseMessage
-    {
-        public string role { get; set; }
-        public string content { get; set; }
-    }
-
     // Request for the OpenAI Responses API. Uses 'input' (array of messages) instead of 'messages',
     // and 'max_output_tokens' instead of 'max_tokens'.
     private struct ResponsesRequest
@@ -440,15 +419,16 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
     private struct ResponsesResponse
     {
         public string? model { get; set; }
-        public string? status { get; set; }
+        public JsonElement? status { get; set; }
         public OutputItem[] output { get; set; }
         public ResponsesUsage? usage { get; set; }
         public JsonElement? incomplete_details { get; set; }
         public JsonElement? error { get; set; }
 
-        public string? GetText()
+        public (string? Text, bool Malformed) GetText()
         {
             StringBuilder? text = null;
+            bool malformed = false;
             if (output is not null)
             {
                 foreach (OutputItem item in output)
@@ -457,15 +437,22 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
                     {
                         foreach (OutputContent content in item.content)
                         {
-                            if (content.type == "output_text" && content.text is not null)
+                            if (content.type != "output_text")
                             {
-                                (text ??= new StringBuilder()).Append(content.text);
+                                continue;
                             }
+                            if (content.text.ValueKind != JsonValueKind.String)
+                            {
+                                // Still collect subsequent fragments for diagnostics, never for validation.
+                                malformed = true;
+                                continue;
+                            }
+                            (text ??= new StringBuilder()).Append(content.text.GetString());
                         }
                     }
                 }
             }
-            return text?.ToString();
+            return (text?.ToString(), malformed);
         }
     }
 
@@ -473,14 +460,14 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
     {
         public string? type { get; set; }
         public string? role { get; set; }
-        public string? status { get; set; }
+        public JsonElement? status { get; set; }
         public OutputContent[] content { get; set; }
     }
 
     private struct OutputContent
     {
         public string? type { get; set; }
-        public string? text { get; set; }
+        public JsonElement text { get; set; }
     }
 
     private struct ResponsesUsage
@@ -492,13 +479,12 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         public TokenDetails? output_tokens_details { get; set; }
     }
 
-    private static CompletionInfo BuildChatInfo(Response response, string raw)
+    private static LanguageModelResponse ReadChatCompletion(Response response, string raw)
     {
         var info = new CompletionInfo
         {
             Model = response.model,
-            Raw = ParseRaw(raw),
-            FinishReason = NormalizeChatFinishReason((response.choices is not null && response.choices.Length > 0) ? response.choices[0].finish_reason : null)
+            Raw = ParseRaw(raw)
         };
         if (response.usage is Usage u)
         {
@@ -509,16 +495,36 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
                 u.prompt_tokens_details?.cached_tokens,
                 u.completion_tokens_details?.reasoning_tokens);
         }
-        return info;
+        if (response.choices.ValueKind != JsonValueKind.Array || response.choices.GetArrayLength() == 0 ||
+            response.choices[0].ValueKind != JsonValueKind.Object)
+        {
+            throw CompletionError("Chat Completions returned no choices.", info);
+        }
+        JsonElement choice = response.choices[0];
+        if (choice.TryGetProperty("finish_reason", out var reason) && reason.ValueKind != JsonValueKind.Null)
+        {
+            if (reason.ValueKind != JsonValueKind.String)
+            {
+                throw CompletionError("Chat Completions returned a malformed finish reason.", info);
+            }
+            info.FinishReason = NormalizeChatFinishReason(reason.GetString());
+        }
+        if (!choice.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object ||
+            (message.TryGetProperty("role", out var role) && role.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)) ||
+            !message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.String)
+        {
+            throw CompletionError("Chat Completions returned no message text.", info);
+        }
+        return new LanguageModelResponse(content.GetString(), info);
     }
 
     private static LanguageModelResponse ReadResponsesCompletion(ResponsesResponse response, string raw)
     {
         // Compatible endpoints may omit status. An explicit failure takes precedence over usable text.
-        bool incomplete = response.status is not (null or "completed") ||
+        bool incomplete = IsIncomplete(response.status) ||
             response.incomplete_details is not null || response.error is not null ||
-            response.output?.Any(item => item.status is not (null or "completed")) == true;
-        string? text = response.GetText();
+            response.output?.Any(item => IsIncomplete(item.status)) == true;
+        var (text, malformed) = response.GetText();
         var info = new CompletionInfo
         {
             Model = response.model,
@@ -535,18 +541,30 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
                 u.input_tokens_details?.cached_tokens,
                 u.output_tokens_details?.reasoning_tokens);
         }
-        if (incomplete || text is null)
+        if (incomplete)
         {
-            var error = new JsonException(incomplete ?
-                "Responses API did not complete the response." : "Responses API returned no text.");
-            error.Data[CompletionInfo.ExceptionDataKey] = info;
-            if (text is not null)
-            {
-                new FailureInfo { ResponseText = text }.AttachTo(error);
-            }
-            throw error;
+            throw CompletionError("Responses API did not complete the response.", info, text);
+        }
+        if (malformed || text is null)
+        {
+            throw CompletionError(malformed ? "Responses API returned malformed output text." :
+                "Responses API returned no text.", info, text);
         }
         return new LanguageModelResponse(text, info);
+    }
+
+    private static bool IsIncomplete(JsonElement? status) =>
+        status is JsonElement value && (value.ValueKind != JsonValueKind.String || !value.ValueEquals("completed"));
+
+    private static JsonException CompletionError(string message, CompletionInfo info, string? partialText = null)
+    {
+        var error = new JsonException(message);
+        error.Data[CompletionInfo.ExceptionDataKey] = info;
+        if (partialText is not null)
+        {
+            new FailureInfo { ResponseText = partialText }.AttachTo(error);
+        }
+        return error;
     }
 
     private static JsonElement? ParseRaw(string raw)

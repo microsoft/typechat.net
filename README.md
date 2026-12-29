@@ -429,10 +429,12 @@ such as `2025-04-01-preview`; the legacy default API version is not suitable.
 
 The REST adapter throws `JsonException` before validation or repair if a Chat Completions
 reply lacks a first message with string content (including explicit `null`), or a Responses
-reply has no text, reports an error, has non-null `incomplete_details`, or reports a status
-other than `completed` on the response or an output item. Missing or null status is allowed.
-For incomplete Responses replies, `error.Data[CompletionInfo.ExceptionDataKey]` holds metadata
-and `error.Data[FailureInfo.ExceptionDataKey]` holds any partial text, not a validated value.
+reply has no text, contains an `output_text` part without string `text`, reports an error,
+has non-null `incomplete_details`, or reports a status other than `completed` on the response
+or an output item. Missing or null status is allowed.
+For these rejected replies, `error.Data[CompletionInfo.ExceptionDataKey]` holds available
+metadata. For Responses, `error.Data[FailureInfo.ExceptionDataKey]` holds any partial text,
+not a validated value, even if the remaining fragments form valid JSON.
 Do not log this data automatically. A completed message containing invalid application JSON
 still uses the normal repair budget.
 
