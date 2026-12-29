@@ -10,6 +10,9 @@ namespace Microsoft.TypeChat;
 /// </summary>
 public class CompletionInfo
 {
+    /// <summary>Key for completion metadata on a rejected Responses API reply's exception.</summary>
+    public const string ExceptionDataKey = "Microsoft.TypeChat.CompletionInfo";
+
     /// <summary>
     /// The model that actually produced the completion, as reported by the API. This can differ from
     /// the requested model (for example, when an alias resolves to a dated model version).

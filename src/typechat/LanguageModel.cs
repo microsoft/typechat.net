@@ -67,7 +67,7 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
             var responsesRequest = CreateResponsesRequest(prompt, settings);
             responsesRequest.temperature = temperature;
             var (responsesResponse, responsesRaw) = await _client.GetJsonResponseWithRawAsync<ResponsesRequest, ResponsesResponse>(_endPoint, responsesRequest, _config.MaxRetries, _config.MaxPauseMs, apiToken, cancelToken).ConfigureAwait(false);
-            return new LanguageModelResponse(responsesResponse.GetText(), BuildResponsesInfo(responsesResponse, responsesRaw));
+            return ReadResponsesCompletion(responsesResponse, responsesRaw);
         }
 
         var request = CreateRequest(prompt, settings);
@@ -265,12 +265,11 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
 
         public string GetText()
         {
-            string response = null;
-            if (choices is not null && choices.Length > 0)
+            if (choices is not { Length: > 0 })
             {
-                response = choices[0].message.content;
+                throw new JsonException("Chat Completions returned no choices.");
             }
-            return response ?? string.Empty;
+            return choices[0].message.content ?? throw new JsonException("Chat Completions returned no message text.");
         }
     }
 
@@ -445,11 +444,12 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         public string? status { get; set; }
         public OutputItem[] output { get; set; }
         public ResponsesUsage? usage { get; set; }
-        public IncompleteDetails? incomplete_details { get; set; }
+        public JsonElement? incomplete_details { get; set; }
+        public JsonElement? error { get; set; }
 
-        public string GetText()
+        public string? GetText()
         {
-            StringBuilder text = new StringBuilder();
+            StringBuilder? text = null;
             if (output is not null)
             {
                 foreach (OutputItem item in output)
@@ -460,13 +460,13 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
                         {
                             if (content.type == "output_text" && content.text is not null)
                             {
-                                text.Append(content.text);
+                                (text ??= new StringBuilder()).Append(content.text);
                             }
                         }
                     }
                 }
             }
-            return text.ToString();
+            return text?.ToString();
         }
     }
 
@@ -474,6 +474,7 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
     {
         public string? type { get; set; }
         public string? role { get; set; }
+        public string? status { get; set; }
         public OutputContent[] content { get; set; }
     }
 
@@ -481,11 +482,6 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
     {
         public string? type { get; set; }
         public string? text { get; set; }
-    }
-
-    private struct IncompleteDetails
-    {
-        public string? reason { get; set; }
     }
 
     private struct ResponsesUsage
@@ -517,13 +513,19 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         return info;
     }
 
-    private static CompletionInfo BuildResponsesInfo(ResponsesResponse response, string raw)
+    private static LanguageModelResponse ReadResponsesCompletion(ResponsesResponse response, string raw)
     {
+        // Compatible endpoints may omit status. An explicit failure takes precedence over usable text.
+        bool incomplete = response.status is not (null or "completed") ||
+            response.incomplete_details is not null || response.error is not null ||
+            response.output?.Any(item => item.status is not (null or "completed")) == true;
+        string? text = response.GetText();
         var info = new CompletionInfo
         {
             Model = response.model,
             Raw = ParseRaw(raw),
-            FinishReason = NormalizeResponsesFinishReason(response.status, response.incomplete_details?.reason)
+            FinishReason = incomplete ? IncompleteFinishReason(response.incomplete_details) :
+                response.status is null ? null : CompletionFinishReason.Stop
         };
         if (response.usage is ResponsesUsage u)
         {
@@ -534,7 +536,18 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
                 u.input_tokens_details?.cached_tokens,
                 u.output_tokens_details?.reasoning_tokens);
         }
-        return info;
+        if (incomplete || text is null)
+        {
+            var error = new JsonException(incomplete ?
+                "Responses API did not complete the response." : "Responses API returned no text.");
+            error.Data[CompletionInfo.ExceptionDataKey] = info;
+            if (text is not null)
+            {
+                new FailureInfo { ResponseText = text }.AttachTo(error);
+            }
+            throw error;
+        }
+        return new LanguageModelResponse(text, info);
     }
 
     private static JsonElement? ParseRaw(string raw)
@@ -569,20 +582,19 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         };
     }
 
-    private static CompletionFinishReason? NormalizeResponsesFinishReason(string? status, string? incompleteReason)
+    private static CompletionFinishReason IncompleteFinishReason(JsonElement? details)
     {
-        return status switch
+        if (details is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("reason", out var reason) &&
+            reason.ValueKind == JsonValueKind.String)
         {
-            "completed" => CompletionFinishReason.Stop,
-            "incomplete" => incompleteReason switch
+            return reason.GetString() switch
             {
                 "max_output_tokens" => CompletionFinishReason.Length,
                 "content_filter" => CompletionFinishReason.ContentFilter,
                 _ => CompletionFinishReason.Other,
-            },
-            null => (CompletionFinishReason?)null,
-            _ => CompletionFinishReason.Other,
-        };
+            };
+        }
+        return CompletionFinishReason.Other;
     }
 
     protected virtual void Dispose(bool disposing)
