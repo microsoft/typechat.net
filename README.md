@@ -408,9 +408,12 @@ var model = new LanguageModel(config);
 
 `FromEnvironment()` ignores empty or whitespace-only settings without trimming other values.
 .NET checks `AZURE_OPENAI_API_KEY` first, even if both keys are set. Azure requires
-`AZURE_OPENAI_ENDPOINT`. Otherwise, set `OPENAI_API_KEY` and `OPENAI_MODEL`;
+`AZURE_OPENAI_ENDPOINT`. Otherwise, set `OPENAI_API_KEY`;
 `OPENAI_ENDPOINT` defaults to `https://api.openai.com/v1/chat/completions`.
-An explicit endpoint still takes precedence.
+An explicit endpoint still takes precedence. Set `OPENAI_MODEL` or pass a
+`ModelInfo` directly to `new LanguageModel(config, modelInfo)`. The explicit
+model takes precedence. If neither supplies a name, construction fails before
+any request is sent.
 
 For keyless Azure authentication, set `Azure = true` and supply an `IApiTokenProvider`
 in `OpenAIConfig.ApiTokenProvider`. No placeholder API key is needed. The REST adapter

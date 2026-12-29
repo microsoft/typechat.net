@@ -29,6 +29,10 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
     {
         ArgumentVerify.ThrowIfNull(config, nameof(config));
         config.Validate();
+        if (string.IsNullOrWhiteSpace(model?.Name ?? config.Model))
+        {
+            throw new ArgumentException($"Set {OpenAIConfig.VariableNames.OPENAI_MODEL} or supply a model or deployment name.", nameof(model));
+        }
 
         _config = config;
         _model = model ?? _config.Model;

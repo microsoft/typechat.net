@@ -138,7 +138,8 @@ public class OpenAIConfig
 
     /// <summary>
     /// Load configuration from environment variables. Blank values are treated as unset.
-    /// An Azure key takes precedence over an OpenAI key.
+    /// An Azure key takes precedence over an OpenAI key. The model may be supplied
+    /// separately when constructing the language model.
     /// </summary>
     /// <param name="isEmbedding">Is this an embedding model?</param>
     /// <returns></returns>
@@ -171,10 +172,6 @@ public class OpenAIConfig
             config.Endpoint = Read(VariableNames.OPENAI_ENDPOINT);
             if (!isEmbedding)
             {
-                if (config.Model is null)
-                {
-                    throw new ArgumentException($"Missing environment variable {VariableNames.OPENAI_MODEL}.");
-                }
                 config.Endpoint ??= "https://api.openai.com/v1/chat/completions";
             }
             config.Organization = Read(VariableNames.OPENAI_ORGANIZATION);
