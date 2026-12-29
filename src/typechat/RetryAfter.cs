@@ -53,23 +53,14 @@ internal static class RetryAfter
         {
             text = text.Replace("23:59:60", "23:59:59");
         }
-        if (text.Length == 24)
+        bool parsed = text.Length switch
         {
-            // asctime pads single-digit days with a space instead of a zero.
-            string format = text[8] == ' ' ? "ddd MMM  d HH:mm:ss yyyy" : "ddd MMM dd HH:mm:ss yyyy";
-            if (!TryParseExact(text, format, out date))
-            {
-                return false;
-            }
-        }
-        else if (text.Length == 29)
-        {
-            if (!TryParseExact(text, "r", out date))
-            {
-                return false;
-            }
-        }
-        else if (!TryParseRfc850(text, now, out date))
+            24 => TryParseExact(text, text[8] == ' ' ? "ddd MMM  d HH:mm:ss yyyy" : "ddd MMM dd HH:mm:ss yyyy", out date),
+            29 => TryParseExact(text, "r", out date),
+            >= 30 => TryParseRfc850(text, now, out date),
+            _ => false
+        };
+        if (!parsed)
         {
             return false;
         }

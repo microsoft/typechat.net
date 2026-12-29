@@ -121,6 +121,9 @@ public class TestLanguageModel : TypeChatTest
     [InlineData("0", 0)]
     [InlineData("999999999999999999999", 3000)]
     [InlineData("-1", 1000)]
+    [InlineData("+2", 1000)]
+    [InlineData("\u00a02", 1000)]
+    [InlineData("\u0662", 1000)]
     [InlineData("2.5", 1000)]
     [InlineData("2oops", 1000)]
     [InlineData("Fri, 25 Dec 2026 15:00:02 GMT", 2000)]
@@ -131,6 +134,7 @@ public class TestLanguageModel : TypeChatTest
     [InlineData("Friday, 25-Dec-76 15:00:00 GMT", 3000)]
     [InlineData("Saturday, 25-Dec-76 15:00:00 GMT", 0)]
     [InlineData("Fri, 25 Dec 2026 15:00:00 UTC", 1000)]
+    [InlineData("Mon, 01 Jan 0001 00:00:00 GMT", 1000)]
     [InlineData("Thu, 25 Dec 2026 15:00:00 GMT", 1000)]
     [InlineData("Sat, 31 Dec 2016 23:59:60 GMT", 0)]
     [InlineData("Sun, 31 Dec 2017 23:59:60 GMT", 1000)]
@@ -153,6 +157,33 @@ public class TestLanguageModel : TypeChatTest
         Assert.Equal(2_400_000_000L, RetryAfter.GetDelayMs(response.Headers, 1_200_000_000, 2, DateTimeOffset.UnixEpoch));
         response.Headers.TryAddWithoutValidation("Retry-After", "1");
         Assert.Equal(500, RetryAfter.GetDelayMs(response.Headers, 500, 3, DateTimeOffset.UnixEpoch));
+    }
+
+    [Fact]
+    public void RetryAfterAppliesTheFullCapToEachHint()
+    {
+        var now = new DateTimeOffset(2026, 12, 25, 15, 0, 0, TimeSpan.Zero);
+        string[] hints = [new string('9', 40), new string('9', 400), "Fri, 25 Dec 2026 15:00:10 GMT", "1.5"];
+        var delays = hints.Select(hint =>
+        {
+            using var response = new HttpResponseMessage();
+            response.Headers.TryAddWithoutValidation("Retry-After", hint);
+            return RetryAfter.GetDelayMs(response.Headers, 750, 4, now);
+        });
+        Assert.Equal([3000L, 3000L, 3000L, 750L], delays);
+    }
+
+    [Theory]
+    [InlineData(2028, 2, 29, "Tuesday, 01-Mar-78 12:00:00 GMT", 1000)]
+    [InlineData(2028, 3, 1, "Tuesday, 01-Mar-78 12:00:00 GMT", 3000)]
+    [InlineData(2050, 12, 25, "Tuesday, 29-Feb-00 00:00:00 GMT", 0)]
+    [InlineData(2350, 12, 25, "Tuesday, 29-Feb-00 00:00:00 GMT", 3000)]
+    public void RetryAfterResolvesRfc850CenturyAcrossLeapDays(int year, int month, int day, string hint, int delayMs)
+    {
+        var now = new DateTimeOffset(year, month, day, 12, 0, 0, TimeSpan.Zero);
+        using var response = new HttpResponseMessage();
+        response.Headers.TryAddWithoutValidation("Retry-After", hint);
+        Assert.Equal(delayMs, RetryAfter.GetDelayMs(response.Headers, 1000, 3, now));
     }
 
     [Theory]
