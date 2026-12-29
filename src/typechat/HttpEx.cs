@@ -54,7 +54,7 @@ internal static class HttpEx
     /// Like <see cref="GetJsonResponseAsync"/>, but also returns the raw (unparsed) JSON response body
     /// so callers can surface it (for example, on <see cref="CompletionInfo.Raw"/>).
     /// </summary>
-    internal static async Task<(TResponse Response, string Raw)> GetJsonResponseWithRawAsync<TRequest, TResponse>(this HttpClient client, string endpoint, TRequest request, int maxRetries, int retryPauseMs, string? apiToken, CancellationToken cancelToken)
+    internal static async Task<(TResponse Response, string Raw)> GetJsonResponseWithRawAsync<TRequest, TResponse>(this HttpClient client, string endpoint, TRequest request, int maxRetries, int retryPauseMs, IApiTokenProvider? tokenProvider, CancellationToken cancelToken)
     {
         int retryCount = 0;
         while (true)
@@ -66,8 +66,13 @@ internal static class HttpEx
             };
             try
             {
-                if (!string.IsNullOrEmpty(apiToken))
+                if (tokenProvider is not null)
                 {
+                    string apiToken = await tokenProvider.GetAccessTokenAsync(cancelToken).ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(apiToken) || apiToken.Any(c => c < '!' || c > '~'))
+                    {
+                        throw new InvalidOperationException("The token provider must return a nonempty, header-safe bearer token.");
+                    }
                     httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
                 }
                 using HttpResponseMessage response = await client.SendAsync(httpRequest, cancelToken).ConfigureAwait(false);

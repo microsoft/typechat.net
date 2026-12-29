@@ -183,6 +183,48 @@ public class TestLanguageModel : TypeChatTest
         Assert.Equal(expectedUrl, requestUrl);
     }
 
+    private sealed class TestTokenProvider : IApiTokenProvider
+    {
+        private int _attempt;
+        public string Prefix { get; init; } = "test-token-";
+        public Task<string> GetAccessTokenAsync(CancellationToken cancelToken) => Task.FromResult($"{Prefix}{++_attempt}");
+        public object GetCredential() => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExplicitAzureProviderNeedsNoKeyAndRunsForEachAttempt(bool responses)
+    {
+        var config = MockOpenAIConfig();
+        config.UseResponsesApi = responses;
+        config.ApiKey = null;
+        config.MaxRetries = 1;
+        config.MaxPauseMs = 0;
+        Assert.Throws<ArgumentException>(() => config.Validate());
+        config.ApiTokenProvider = new TestTokenProvider();
+        var handler = MockHttpHandler.ErrorResponder(429);
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => model.CompleteAsync("hello"));
+        Assert.Equal(2, handler.RequestCount);
+        Assert.Equal("Bearer test-token-2", handler.LastRequest.Headers.Authorization.ToString());
+        Assert.False(handler.LastRequest.Headers.Contains("api-key"));
+    }
+
+    [Fact]
+    public async Task InvalidAzureTokenFailsBeforeDispatch()
+    {
+        var config = MockOpenAIConfig();
+        config.ApiKey = null;
+        config.ApiTokenProvider = new TestTokenProvider { Prefix = "invalid token " };
+        var handler = new MockHttpHandler(CannedResponse().Item1);
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => model.CompleteAsync("hello"));
+        Assert.Equal(0, handler.RequestCount);
+    }
+
     [Fact]
     public async Task TestConfig_OAI()
     {

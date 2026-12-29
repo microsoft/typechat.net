@@ -64,9 +64,9 @@ public class OpenAIConfig
     public string Endpoint { get; set; }
 
     /// <summary>
-    /// Api key to use
+    /// API key to use. Optional for Azure with an explicit token provider.
     /// </summary>
-    public string ApiKey { get; set; }
+    public string? ApiKey { get; set; }
 
     /// <summary>
     /// Organization: only used by OpenAI service. 
@@ -106,7 +106,7 @@ public class OpenAIConfig
     /// <summary>
     /// When provided, gets Api token from this provider
     /// </summary>
-    public IApiTokenProvider ApiTokenProvider { get; set; }
+    public IApiTokenProvider? ApiTokenProvider { get; set; }
 
     public bool HasTokenProvider
     {
@@ -122,44 +122,62 @@ public class OpenAIConfig
         configFileName ??= string.Empty;
 
         Verify(Endpoint, nameof(Endpoint), configFileName);
-        Verify(ApiKey, nameof(ApiKey), configFileName);
+        if (!Azure || !HasTokenProvider)
+        {
+            Verify(ApiKey, nameof(ApiKey), configFileName);
+        }
     }
 
-    private void Verify(string value, string name, string fileName)
+    private void Verify(string? value, string name, string fileName)
     {
-        if (string.IsNullOrEmpty(value) || value == "?")
+        if (string.IsNullOrWhiteSpace(value) || value == "?")
         {
             throw new ArgumentException($"OpenAIConfig: {name} is not initialized in {fileName}");
         }
     }
 
     /// <summary>
-    /// Load configuration from environment variables
+    /// Load configuration from environment variables. Blank values are treated as unset.
+    /// An Azure key takes precedence over an OpenAI key.
     /// </summary>
     /// <param name="isEmbedding">Is this an embedding model?</param>
     /// <returns></returns>
     public static OpenAIConfig FromEnvironment(bool isEmbedding = false)
     {
-        OpenAIConfig config = new OpenAIConfig();
-        config.ApiKey = Environment.GetEnvironmentVariable(VariableNames.AZURE_OPENAI_API_KEY);
-        if (string.IsNullOrEmpty(config.ApiKey))
+        static string? Read(string name)
         {
-            config.Azure = false;
-            config.ApiKey = Environment.GetEnvironmentVariable(VariableNames.OPENAI_API_KEY);
-            config.Endpoint = Environment.GetEnvironmentVariable(VariableNames.OPENAI_ENDPOINT);
-            config.Organization = Environment.GetEnvironmentVariable(VariableNames.OPENAI_ORGANIZATION);
+            string? value = Environment.GetEnvironmentVariable(name);
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+
+        string? azureKey = Read(VariableNames.AZURE_OPENAI_API_KEY);
+        var config = new OpenAIConfig
+        {
+            Azure = azureKey is not null,
+            ApiKey = azureKey ?? Read(VariableNames.OPENAI_API_KEY),
+            Model = Read(isEmbedding ? VariableNames.OPENAI_EMBEDDINGMODEL : VariableNames.OPENAI_MODEL)
+        };
+        if (config.Azure)
+        {
+            config.Endpoint = Read(VariableNames.AZURE_OPENAI_ENDPOINT) ??
+                throw new ArgumentException($"Missing environment variable {VariableNames.AZURE_OPENAI_ENDPOINT}.");
         }
         else
         {
-            config.Endpoint = Environment.GetEnvironmentVariable(VariableNames.AZURE_OPENAI_ENDPOINT);
-        }
-        if (isEmbedding)
-        {
-            config.Model = Environment.GetEnvironmentVariable(VariableNames.OPENAI_EMBEDDINGMODEL);
-        }
-        else
-        {
-            config.Model = Environment.GetEnvironmentVariable(VariableNames.OPENAI_MODEL);
+            if (config.ApiKey is null)
+            {
+                throw new ArgumentException($"Missing environment variable {VariableNames.AZURE_OPENAI_API_KEY} or {VariableNames.OPENAI_API_KEY}.");
+            }
+            config.Endpoint = Read(VariableNames.OPENAI_ENDPOINT);
+            if (!isEmbedding)
+            {
+                if (config.Model is null)
+                {
+                    throw new ArgumentException($"Missing environment variable {VariableNames.OPENAI_MODEL}.");
+                }
+                config.Endpoint ??= "https://api.openai.com/v1/chat/completions";
+            }
+            config.Organization = Read(VariableNames.OPENAI_ORGANIZATION);
         }
         config.Validate();
         return config;

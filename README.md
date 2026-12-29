@@ -384,6 +384,18 @@ config = OpenAIConfig.FromEnvironment();
 var model = new LanguageModel(config);
 ```
 
+`FromEnvironment()` ignores empty or whitespace-only settings without trimming other values.
+.NET checks `AZURE_OPENAI_API_KEY` first, even if both keys are set. Azure requires
+`AZURE_OPENAI_ENDPOINT`. Otherwise, set `OPENAI_API_KEY` and `OPENAI_MODEL`;
+`OPENAI_ENDPOINT` defaults to `https://api.openai.com/v1/chat/completions`.
+An explicit endpoint still takes precedence.
+
+For keyless Azure authentication, set `Azure = true` and supply an `IApiTokenProvider`
+in `OpenAIConfig.ApiTokenProvider`. No placeholder API key is needed. The REST adapter
+requests a bearer token for each HTTP attempt and does not add an `api-key` header.
+The provider owns token caching and renewal. The `identity` shortcut belongs to the
+examples; `FromEnvironment()` itself does not create an identity provider.
+
 ### Responses API
 
 `LanguageModel` infers the Responses API from an endpoint whose path ends in `/responses`.

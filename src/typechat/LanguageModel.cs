@@ -61,18 +61,17 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         cancelToken.ThrowIfCancellationRequested();
 
         double? temperature = GetRequestTemperature(settings ?? s_defaultSettings);
-        string apiToken = _config.HasTokenProvider ? await _config.ApiTokenProvider.GetAccessTokenAsync(cancelToken) : null;
         if (_useResponsesApi)
         {
             var responsesRequest = CreateResponsesRequest(prompt, settings);
             responsesRequest.temperature = temperature;
-            var (responsesResponse, responsesRaw) = await _client.GetJsonResponseWithRawAsync<ResponsesRequest, ResponsesResponse>(_endPoint, responsesRequest, _config.MaxRetries, _config.MaxPauseMs, apiToken, cancelToken).ConfigureAwait(false);
+            var (responsesResponse, responsesRaw) = await _client.GetJsonResponseWithRawAsync<ResponsesRequest, ResponsesResponse>(_endPoint, responsesRequest, _config.MaxRetries, _config.MaxPauseMs, _config.ApiTokenProvider, cancelToken).ConfigureAwait(false);
             return ReadResponsesCompletion(responsesResponse, responsesRaw);
         }
 
         var request = CreateRequest(prompt, settings);
         request.temperature = temperature;
-        var (response, raw) = await _client.GetJsonResponseWithRawAsync<Request, Response>(_endPoint, request, _config.MaxRetries, _config.MaxPauseMs, apiToken, cancelToken).ConfigureAwait(false);
+        var (response, raw) = await _client.GetJsonResponseWithRawAsync<Request, Response>(_endPoint, request, _config.MaxRetries, _config.MaxPauseMs, _config.ApiTokenProvider, cancelToken).ConfigureAwait(false);
         return new LanguageModelResponse(response.GetText(), BuildChatInfo(response, raw));
     }
 
