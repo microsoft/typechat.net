@@ -11,7 +11,7 @@ internal static class HttpEx
     /// <summary>
     /// Send a REST request and retain the raw reply for <see cref="CompletionInfo.Raw"/>.
     /// </summary>
-    internal static async Task<(TResponse Response, string Raw)> GetJsonResponseWithRawAsync<TRequest, TResponse>(this HttpClient client, string endpoint, TRequest request, int maxRetries, int retryPauseMs, IApiTokenProvider? tokenProvider, CancellationToken cancelToken)
+    internal static async Task<JsonElement> GetJsonResponseAsync<TRequest>(this HttpClient client, string endpoint, TRequest request, int maxRetries, int retryPauseMs, IApiTokenProvider? tokenProvider, CancellationToken cancelToken)
     {
         for (int retryCount = 0; ; retryCount++)
         {
@@ -33,7 +33,7 @@ internal static class HttpEx
                 {
                     response.EnsureSuccessStatusCode();
                     string raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    return (Json.Parse<TResponse>(raw), raw);
+                    return Json.Parse<JsonElement>(raw);
                 }
                 delayMs = RetryAfter.GetDelayMs(response.Headers, retryPauseMs, maxRetries, DateTimeOffset.UtcNow);
             }

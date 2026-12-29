@@ -488,6 +488,12 @@ public class TestLanguageModel : TypeChatTest
     }
 
     [Theory]
+    [InlineData("null")]
+    [InlineData("42")]
+    [InlineData("""{"text":"untyped"}""")]
+    [InlineData("""{"type":null,"text":"untyped"}""")]
+    [InlineData("""{"type":false,"text":"untyped"}""")]
+    [InlineData("""{"type":" ","text":"untyped"}""")]
     [InlineData("""{"type":"output_text"}""")]
     [InlineData("""{"type":"output_text","text":null}""")]
     [InlineData("""{"type":"output_text","text":42}""")]
@@ -495,7 +501,7 @@ public class TestLanguageModel : TypeChatTest
     {
         var config = MockOpenAIConfig(azure: false);
         config.UseResponsesApi = true;
-        var body = JsonNode.Parse(ResponsesBody("""{"status":"completed"}""", "{\"sentiment\":", "\"positive\"}"));
+        var body = JsonNode.Parse(ResponsesBody("""{"status":"completed","model":"test-model"}""", "{\"sentiment\":", "\"positive\"}"));
         body["output"][0]["content"].AsArray().Insert(1, JsonNode.Parse(fragment));
         var handler = new MockHttpHandler(body.ToJsonString());
         using var model = new LanguageModel(config, client: new HttpClient(handler));
@@ -508,12 +514,67 @@ public class TestLanguageModel : TypeChatTest
         Assert.False(failure.HasValue);
         Assert.Equal("""{"sentiment":"positive"}""", failure.ResponseText);
         var info = Assert.IsType<CompletionInfo>(error.Data[CompletionInfo.ExceptionDataKey]);
+        Assert.Equal("test-model", info.Model);
         Assert.Equal(12, info.Usage.TotalTokens);
         Assert.Equal(handler.JsonResponse, info.Raw.Value.GetRawText());
     }
 
     [Theory]
+    [InlineData("null")]
+    [InlineData("""{"type":"message","content":"not an array"}""")]
+    [InlineData("""{"type":"message","content":null}""")]
+    [InlineData("""{"content":[{"type":"output_text","text":"untyped"}]}""")]
+    public async Task MalformedOutputItemDoesNotDiscardOtherMessages(string badItem)
+    {
+        var config = MockOpenAIConfig();
+        config.UseResponsesApi = true;
+        var body = JsonNode.Parse(ResponsesBody("""{"status":"completed"}""", "first"));
+        body["output"].AsArray().Add(JsonNode.Parse(badItem));
+        body["output"].AsArray().Add(JsonNode.Parse(ResponsesBody("{}", "last"))["output"][0].DeepClone());
+        var handler = new MockHttpHandler(body.ToJsonString());
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+
+        var error = await Assert.ThrowsAsync<JsonException>(() => model.CompleteAsync("hello"));
+        Assert.Equal(1, handler.RequestCount);
+        var info = Assert.IsType<CompletionInfo>(error.Data[CompletionInfo.ExceptionDataKey]);
+        Assert.Equal(12, info.Usage.TotalTokens);
+        Assert.Equal(handler.JsonResponse, info.Raw.Value.GetRawText());
+        Assert.Equal("firstlast", Assert.IsType<FailureInfo>(error.Data[FailureInfo.ExceptionDataKey]).ResponseText);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MalformedUsageKeepsAvailableMetadataWithoutAcceptingTheReply(bool responses)
+    {
+        var config = MockOpenAIConfig();
+        config.UseResponsesApi = responses;
+        var body = JsonNode.Parse(responses ? ResponsesBody("{}", "partial") : CannedResponse().Item1,
+            documentOptions: new JsonDocumentOptions { AllowTrailingCommas = true });
+        body["model"] = "reported";
+        body["usage"][responses ? "input_tokens" : "prompt_tokens"] = "not a number";
+        body["usage"]["total_tokens"] = 18;
+        body["usage"][responses ? "input_tokens_details" : "prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = 4 };
+        body["usage"][responses ? "output_tokens_details" : "completion_tokens_details"] = new JsonObject { ["reasoning_tokens"] = 2 };
+        var handler = new MockHttpHandler(body.ToJsonString());
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+
+        var error = await Assert.ThrowsAsync<JsonException>(() => model.CompleteWithMetadataAsync("hello"));
+        Assert.Equal(1, handler.RequestCount);
+        var info = Assert.IsType<CompletionInfo>(error.Data[CompletionInfo.ExceptionDataKey]);
+        Assert.Equal("reported", info.Model);
+        Assert.Equal(18, info.Usage.TotalTokens);
+        Assert.Equal(4, info.Usage.CachedPromptTokens);
+        Assert.Equal(2, info.Usage.ReasoningTokens);
+        Assert.Equal(handler.JsonResponse, info.Raw.Value.GetRawText());
+        var failure = Assert.IsType<FailureInfo>(error.Data[FailureInfo.ExceptionDataKey]);
+        Assert.Equal(responses ? "partial" : CannedResponse().Item2, failure.ResponseText.Trim());
+        Assert.DoesNotContain("not a number", error.Message);
+    }
+
+    [Theory]
     [InlineData("""{"status":"completed","output":[]}""")]
+    [InlineData("""{"output":[{"type":"message","content":[{"type":"output_text","text":"\ud800"}]}]}""")]
     [InlineData("""{"output":[{"type":"message","status":false,"content":[{"type":"output_text","text":"partial"}]}]}""")]
     [InlineData("""{"output":[{"type":"message","content":[{"type":"output_text","text":"{"},{"type":"output_text"}]}]}""")]
     [InlineData("""{"output":[{"type":"message","status":"incomplete","content":[{"type":"output_text","text":"{"}]}]}""")]
