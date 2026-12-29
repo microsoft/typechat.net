@@ -8,9 +8,10 @@ namespace Microsoft.TypeChat;
 /// Metadata about a single completion. Translation results carry the final completion's metadata,
 /// on success or validation failure. Usage does not include earlier repair attempts.
 /// </summary>
+[Serializable] // Required by Exception.Data on .NET Framework.
 public class CompletionInfo
 {
-    /// <summary>Key for completion metadata on a rejected Responses API reply's exception.</summary>
+    /// <summary>Key for completion metadata on a rejected REST reply's exception.</summary>
     public const string ExceptionDataKey = "Microsoft.TypeChat.CompletionInfo";
 
     /// <summary>
@@ -39,6 +40,7 @@ public class CompletionInfo
     /// The raw, unmodified response body returned by the API, when available. Use this to access
     /// provider- or API-specific fields that are not normalized onto the other properties.
     /// </summary>
+    [field: NonSerialized]
     public JsonElement? Raw { get; set; }
 
     internal CompletionInfo WithRepairAttempts(int repairAttempts)

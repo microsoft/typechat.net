@@ -21,29 +21,22 @@ public class TestSchema
         schema = TypescriptExporter.GenerateSchema(typeof(Order), TestVocabs.All());
         this.ValidateBasic(typeof(Order), schema);
 
-        var lines = schema.Schema.Text.Lines();
-        Assert.True(lines.ContainsSubstring("coffee", "CoffeeOrder[]"));
-        Assert.True(lines.ContainsSubstring("desserts", "DessertOrder[]"));
-        Assert.True(lines.ContainsSubstring("fruits", "FruitOrder[]"));
+        Assert.Contains("coffee: CoffeeOrder[];", schema.Schema.Text);
+        Assert.Contains("desserts: DessertOrder[];", schema.Schema.Text);
+        Assert.Contains("fruits: FruitOrder[];", schema.Schema.Text);
     }
     
     [Fact]
     public void TestExportNullable()
     {
         var schema = TypescriptExporter.GenerateSchema(typeof(NullableTestObj));
-        // Need better verifier
-        var lines = schema.Schema.Text.Lines();
-        Assert.False(lines.ContainsSubstring("optionalText?", "string"));
-        Assert.True(lines.ContainsSubstring("optionalText", "string"));
-        Assert.True(lines.ContainsSubstring("OptionalAmt?", "number"));
+        Assert.Contains("optionalText: string;", schema.Schema.Text);
+        Assert.Contains("OptionalAmt?: number | null;", schema.Schema.Text);
 
         VocabCollection vocabs = new VocabCollection { TestVocabs.Milks() };
         schema = TypescriptExporter.GenerateSchema(typeof(WrapperNullableObj), vocabs);
-        lines = schema.Schema.Text.Lines();
-        Assert.False(lines.ContainsSubstring("optionalText?", "string"));
-        Assert.True(lines.ContainsSubstring("optionalText", "string"));
-        Assert.True(lines.ContainsSubstring("OptionalAmt?", "number"));
-        Assert.False(lines.ContainsSubstring("milk?"));
-        Assert.True(lines.ContainsSubstring("milk"));
+        Assert.Contains("optionalText: string;", schema.Schema.Text);
+        Assert.Contains("OptionalAmt?: number | null;", schema.Schema.Text);
+        Assert.Contains("milk: 'whole milk'", schema.Schema.Text);
     }
 }
