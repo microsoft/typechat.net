@@ -110,6 +110,7 @@ public class Result<T>
     /// </summary>
     /// <param name="message">diagnostic message</param>
     /// <returns>Result</returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Keep the public Result<T>.Error factory compatible across targets.")]
     public static Result<T> Error(string message)
     {
         return new Result<T>(false, message);
@@ -121,6 +122,7 @@ public class Result<T>
     /// <param name="value">a value, if available</param>
     /// <param name="message"></param>
     /// <returns></returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000", Justification = "Keep the public Result<T>.Error factory compatible across targets.")]
     public static Result<T> Error(T value, string message)
     {
         var result = new Result<T>(false, message);

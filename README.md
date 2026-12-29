@@ -199,6 +199,12 @@ The original `TranslateAsync` methods keep their throwing behavior and still cal
 `GetResponseAsync` hook returning `Task<string>`. Subclasses customizing the new opt-in translation
 path should override `GetResponseWithMetadataAsync` instead.
 
+For both REST APIs, a `Retry-After` header on HTTP 429, 500, 502, 503 or 504 overrides
+`MaxPauseMs` with whole seconds or an HTTP date. Past dates retry immediately. Each
+delay is capped at `MaxPauseMs * MaxRetries`; missing or invalid hints use `MaxPauseMs`.
+The .NET 8 library target reads the raw header. On .NET Standard 2.0 the HTTP stack
+can normalize dates before the library sees them.
+
 The legacy wrapped layout JSON-encodes plain user text and multimodal text parts; opaque custom
 sections remain unchanged. Validation errors in repair prompts are also JSON-encoded. This hardens
 prompt delimiters; it is not a guarantee against prompt injection. Schema-first user requests are

@@ -115,6 +115,79 @@ public class TestLanguageModel : TypeChatTest
         Assert.Equal(config.MaxRetries + 1, handler.RequestCount);
     }
 
+    [Theory]
+    [InlineData(null, 1000)]
+    [InlineData(" \t002\t ", 2000)]
+    [InlineData("0", 0)]
+    [InlineData("999999999999999999999", 3000)]
+    [InlineData("-1", 1000)]
+    [InlineData("2.5", 1000)]
+    [InlineData("2oops", 1000)]
+    [InlineData("Fri, 25 Dec 2026 15:00:02 GMT", 2000)]
+    [InlineData("Friday, 25-Dec-26 15:00:02 GMT", 2000)]
+    [InlineData("Fri Dec 25 15:00:02 2026", 2000)]
+    [InlineData("Fri, 25 Dec 2026 15:00:10 GMT", 3000)]
+    [InlineData("Fri, 25 Dec 2026 14:59:59 GMT", 0)]
+    [InlineData("Friday, 25-Dec-76 15:00:00 GMT", 3000)]
+    [InlineData("Saturday, 25-Dec-76 15:00:00 GMT", 0)]
+    [InlineData("Fri, 25 Dec 2026 15:00:00 UTC", 1000)]
+    [InlineData("Thu, 25 Dec 2026 15:00:00 GMT", 1000)]
+    [InlineData("Sat, 31 Dec 2016 23:59:60 GMT", 0)]
+    [InlineData("Sun, 31 Dec 2017 23:59:60 GMT", 1000)]
+    public void RetryAfterUsesBoundedSecondsOrHttpDates(string? header, long expectedMs)
+    {
+        using var response = new HttpResponseMessage();
+        if (header is not null)
+        {
+            response.Headers.TryAddWithoutValidation("Retry-After", header);
+        }
+        var now = new DateTimeOffset(2026, 12, 25, 15, 0, 0, TimeSpan.Zero);
+        Assert.Equal(expectedMs, RetryAfter.GetDelayMs(response.Headers, 1000, 3, now));
+    }
+
+    [Fact]
+    public void RetryAfterCapsEachDelayWithoutOverflow()
+    {
+        using var response = new HttpResponseMessage();
+        response.Headers.TryAddWithoutValidation("Retry-After", "3000000");
+        Assert.Equal(2_400_000_000L, RetryAfter.GetDelayMs(response.Headers, 1_200_000_000, 2, DateTimeOffset.UnixEpoch));
+        response.Headers.TryAddWithoutValidation("Retry-After", "1");
+        Assert.Equal(500, RetryAfter.GetDelayMs(response.Headers, 500, 3, DateTimeOffset.UnixEpoch));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ZeroRetryAfterOverridesTheConfiguredPause(bool responses)
+    {
+        var config = MockOpenAIConfig();
+        config.UseResponsesApi = responses;
+        config.MaxRetries = 1;
+        config.MaxPauseMs = 60_000;
+        var handler = new RetryOnceHandler(responses ? ResponsesBody("{}", "ok") : CannedResponse().Item1);
+        using var model = new LanguageModel(config, client: new HttpClient(handler));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        string text = await model.CompleteAsync("hello", cancelToken: timeout.Token);
+        Assert.Equal(responses ? "ok" : "Hello there!", text.Trim());
+        Assert.Equal(2, handler.Calls);
+    }
+
+    private sealed class RetryOnceHandler(string reply) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (++Calls == 1)
+            {
+                var response = new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable);
+                response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.Zero);
+                return Task.FromResult(response);
+            }
+            return Task.FromResult(new HttpResponseMessage { Content = new StringContent(reply) });
+        }
+    }
+
     [Fact]
     public async Task TestResponse()
     {
