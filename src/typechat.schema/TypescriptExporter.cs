@@ -529,7 +529,7 @@ public class TypescriptExporter : TypeExporter<Type>
                 ExportParameter(parameter, i, parameters.Length);
             }
         }
-        _writer.EndMethodDeclare(DataType(methodInfo.ReturnType), methodInfo.ReturnType.IsNullableValueType());
+        _writer.EndMethodDeclare(NullableDataType(ApiType(methodInfo.ReturnParameter)));
         return this;
     }
 
@@ -571,38 +571,32 @@ public class TypescriptExporter : TypeExporter<Type>
         {
             _writer.Name(DataType(variable));
         }
-        if (allowsNull && input is not null)
+        if (allowsNull)
         {
             _writer.Space().Or().Space().Append("null");
         }
         _writer.EOS();
     }
 
-    private TypescriptExporter ExportParameter(ParameterInfo parameter, int i, int count)
+    private TypeUse ApiType(ParameterInfo parameter)
     {
-        Type type = parameter.ParameterType;
-        Type actualType;
-        bool isNullable;
-        if (type.IsValueType)
+#if NET6_0_OR_GREATER
+        var info = _nullableInfo.Create(parameter);
+        if (info.Type.IsTask() && info.GenericTypeArguments.Length == 1)
         {
-            Type? nullableType = type.GetNullableValueType();
-            isNullable = nullableType is not null;
-            actualType = isNullable ? nullableType : type;
+            info = info.GenericTypeArguments[0];
         }
-        else
-        {
-            actualType = type;
-            isNullable = IsNullableRef(parameter);
-        }
-        _writer.Parameter(
-            parameter.Name,
-            DataType(type),
-            i,
-            count,
-            nullable: isNullable
-            );
-        AddPending(type);
-        return this;
+        return new TypeUse(info);
+#else
+        return new TypeUse(parameter.ParameterType);
+#endif
+    }
+
+    private void ExportParameter(ParameterInfo parameter, int i, int count)
+    {
+        var type = ApiType(parameter);
+        _writer.Parameter(parameter.Name, DataType(type), i, count, nullable: type.IsNullable);
+        AddPending(parameter.ParameterType);
     }
 
     private bool ExportJsonVocab(MemberInfo member)
@@ -687,21 +681,19 @@ public class TypescriptExporter : TypeExporter<Type>
         return this;
     }
 
-    private string DataType(Type type) => DataType(new TypeUse(type));
+    private string NullableDataType(TypeUse use) => DataType(use) + (use.IsNullable ? " | null" : "");
 
     private string DataType(TypeUse use)
     {
         Type type = use.Type;
         if (type.IsTask())
         {
-            return DataType(type.GetGenericType() ?? typeof(void));
+            return NullableDataType(new TypeUse(type.GetGenericType() ?? typeof(void)));
         }
 
         if (type.IsDictionary(out Type keyType, out Type valueType))
         {
-            TypeUse value = use.Element(valueType);
-            string valueName = DataType(value);
-            return $"Record<{MapKeyType(keyType)}, {valueName}{(value.IsNullable ? " | null" : "")}>";
+            return $"Record<{MapKeyType(keyType)}, {NullableDataType(use.Element(valueType))}>";
         }
 
         if (type.IsArrayLike(out Type elementType))
@@ -749,76 +741,6 @@ public class TypescriptExporter : TypeExporter<Type>
         }
 
         return typeName;
-    }
-
-    // The same CLR type can have different nullability at each use, including inside collections.
-    private readonly struct TypeUse
-    {
-        public Type Type { get; }
-        public bool IsNullable { get; }
-
-        public TypeUse(Type type)
-        {
-            Type = type.GetNullableValueType() ?? type;
-            IsNullable = Type != type;
-        }
-
-#if NET6_0_OR_GREATER
-        private readonly NullabilityInfo? _info;
-        private readonly Type? _shape;
-
-        public TypeUse(NullabilityInfo info) : this(info.Type)
-        {
-            _info = info;
-            _shape = Type.IsGenericType ? Type.GetGenericTypeDefinition() : null;
-            IsNullable = IsNullable || info.WriteState == NullabilityState.Nullable;
-        }
-
-        private TypeUse(Type type, Type shape, NullabilityInfo info) : this(type)
-        {
-            _shape = shape;
-            _info = info;
-        }
-#endif
-
-        public TypeUse Element(Type type)
-        {
-#if NET6_0_OR_GREATER
-            if (_info?.ElementType is { } arrayElement)
-            {
-                return new TypeUse(arrayElement);
-            }
-            // Resolve the interface on the open declaration: T in StringMap<T> : Dictionary<string, T>
-            // is argument 0, not 1. Keep the binding through nested shapes such as List<T>.
-            if (_shape is not null && (_shape.IsDictionary(out _, out var item) || _shape.IsArrayLike(out item)))
-            {
-                if (item.IsGenericParameter)
-                {
-                    var child = _info.GenericTypeArguments.ElementAtOrDefault(item.GenericParameterPosition);
-                    if (child?.Type == type)
-                    {
-                        return new TypeUse(child);
-                    }
-                }
-                else if (item.ContainsGenericParameters)
-                {
-                    return new TypeUse(type, item, _info);
-                }
-            }
-#endif
-            return new TypeUse(type);
-        }
-    }
-
-    private bool IsNullableRef(ParameterInfo pinfo)
-    {
-#if NET6_0_OR_GREATER
-        var info = _nullableInfo.Create(pinfo);
-        return info.WriteState == NullabilityState.Nullable;
-#else
-        // In runtimes older than net6.0, we only support nullable value types (nullable reference types unsupported).
-        return pinfo.ParameterType.IsNullableValueType();
-#endif
     }
 
     protected override bool ShouldExport(Type type, out Type typeToExport)

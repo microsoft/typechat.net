@@ -63,9 +63,14 @@ name means it may be omitted: `[JsonRequired] public int? Count { get; set; }`
 becomes `Count: number | null`, while an ordinary nullable integer becomes
 `Count?: number | null`. In contrast, DataAnnotations `[Required]` excludes
 `null` on the annotated member. Constructor-bound inputs use the concrete
-constructor's annotations. Nullable elements and dictionary values retain their
-nullability through inherited generic collection types. Reference annotations
-require the .NET 8 schema target.
+constructor's annotations. Nullable properties also retain `| null` on classes
+referenced by program APIs.
+
+The .NET 8 schema target combines nullable reference annotations on collection
+bases and interfaces with the supplied type arguments. Annotations declared
+only on a directly implemented interface require the assembly's metadata file.
+For in-memory assemblies the exporter uses the base and type-argument annotations
+available through reflection. Both targets support nullable value types.
 Every line of a `[Comment]` description stays a comment in the generated schema.
 
 ### Chat prompts in 0.3 preview

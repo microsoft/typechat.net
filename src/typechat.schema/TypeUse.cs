@@ -1,0 +1,163 @@
+﻿// Copyright (c) Microsoft. All rights reserved.
+
+#if NET6_0_OR_GREATER
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+#endif
+
+namespace Microsoft.TypeChat.Schema;
+
+// The same CLR type can have different nullability at each use, including inside collections.
+internal readonly struct TypeUse
+{
+    public Type Type { get; }
+    public bool IsNullable { get; }
+
+    public TypeUse(Type type)
+    {
+        Type = type.GetNullableValueType() ?? type;
+        IsNullable = Type != type;
+    }
+
+    public TypeUse Element(Type elementType)
+    {
+#if NET6_0_OR_GREATER
+        if (Type.IsArray)
+        {
+            return _arguments is { Length: 1 } ? _arguments[0] : new TypeUse(elementType);
+        }
+        var contract = Type.CollectionInterface();
+        if (contract is not null && contract.GetGenericArguments()[^1] == elementType)
+        {
+            // Follow the actual base declarations before projecting onto IEnumerable<T>
+            // or the dictionary interface. Each declaration can add ? or reorder arguments.
+            var use = this;
+            while (use.Type != contract)
+            {
+                Type definition = use.Type.IsGenericType ? use.Type.GetGenericTypeDefinition() : use.Type;
+                int index = 0;
+                if (use.Type.BaseType is { } parent && parent.GetInterfaces().Contains(contract))
+                {
+                    use = new TypeUse(parent, definition.BaseType, use._arguments, BaseFlags(definition), ref index);
+                }
+                else
+                {
+                    var shape = definition.CollectionInterface();
+                    use = new TypeUse(contract, shape, use._arguments, InterfaceFlags(definition, shape), ref index);
+                }
+            }
+            if (use._arguments is { Length: > 0 })
+            {
+                return use._arguments[^1];
+            }
+        }
+#endif
+        return new TypeUse(elementType);
+    }
+
+#if NET6_0_OR_GREATER
+    private readonly TypeUse[]? _arguments;
+
+    public TypeUse(NullabilityInfo info) : this(info.Type)
+    {
+        IsNullable |= info.WriteState == NullabilityState.Nullable ||
+            (info.WriteState == NullabilityState.Unknown && info.ReadState == NullabilityState.Nullable);
+        _arguments = info.ElementType is { } element
+            ? [new TypeUse(element)]
+            : Array.ConvertAll(info.GenericTypeArguments, argument => new TypeUse(argument));
+    }
+
+    private TypeUse(Type type, Type shape, TypeUse[]? supplied, byte[] flags, ref int index) : this(type)
+    {
+        // NullableAttribute encodes the open type in preorder. Concrete non-generic
+        // value types have no slot, but generic parameters (even struct-constrained ones) do.
+        shape = Nullable.GetUnderlyingType(shape) ?? shape;
+        if (shape.IsGenericParameter || shape.IsGenericType || !shape.IsValueType)
+        {
+            byte flag = flags.Length == 1 ? flags[0] : flags.ElementAtOrDefault(index);
+            index++;
+            IsNullable |= flag == 2 && !type.IsValueType;
+        }
+        if (shape.IsGenericParameter)
+        {
+            if (supplied is not null && shape.GenericParameterPosition < supplied.Length)
+            {
+                var argument = supplied[shape.GenericParameterPosition];
+                IsNullable |= argument.IsNullable;
+                _arguments = argument._arguments;
+            }
+        }
+        else if (shape.IsArray)
+        {
+            _arguments = [new TypeUse(Type.GetElementType(), shape.GetElementType(), supplied, flags, ref index)];
+        }
+        else if (shape.IsGenericType)
+        {
+            Type[] parameters = shape.GetGenericArguments();
+            Type[] types = Type.GetGenericArguments();
+            _arguments = new TypeUse[parameters.Length];
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                _arguments[i] = new TypeUse(types[i], parameters[i], supplied, flags, ref index);
+            }
+        }
+    }
+
+    private static byte[] BaseFlags(Type definition)
+    {
+        // Older target frameworks embed their own copy of NullableAttribute.
+        var attribute = definition.CustomAttributes.FirstOrDefault(a => a.AttributeType.FullName == typeof(NullableAttribute).FullName);
+        return attribute?.ConstructorArguments[0].Value switch
+        {
+            byte flag => [flag],
+            IEnumerable<CustomAttributeTypedArgument> flags => flags.Select(f => (byte)f.Value).ToArray(),
+            _ => []
+        };
+    }
+
+    private static byte[] InterfaceFlags(Type definition, Type contract)
+    {
+        // Reflection exposes the interface type, but its annotations live on the
+        // InterfaceImpl metadata row. Retain reflected argument bindings without a file.
+        var module = definition.Module;
+        if (definition.Assembly == typeof(object).Assembly || definition.Assembly.IsDynamic ||
+            string.IsNullOrEmpty(definition.Assembly.Location) || !File.Exists(module.FullyQualifiedName))
+        {
+            return [];
+        }
+        using var pe = new PEReader(File.OpenRead(module.FullyQualifiedName));
+        var reader = pe.GetMetadataReader();
+        if (reader.GetGuid(reader.GetModuleDefinition().Mvid) != module.ModuleVersionId)
+        {
+            throw new SchemaException($"The module containing {definition} changed after it was loaded.");
+        }
+        var type = reader.GetTypeDefinition((TypeDefinitionHandle)MetadataTokens.EntityHandle(definition.MetadataToken));
+        foreach (var handle in type.GetInterfaceImplementations())
+        {
+            var implementation = reader.GetInterfaceImplementation(handle);
+            if (module.ResolveType(MetadataTokens.GetToken(implementation.Interface), definition.GetGenericArguments(), null) != contract)
+            {
+                continue;
+            }
+            foreach (var attributeHandle in implementation.GetCustomAttributes())
+            {
+                var attribute = reader.GetCustomAttribute(attributeHandle);
+                var constructor = module.ResolveMethod(MetadataTokens.GetToken(attribute.Constructor));
+                if (constructor.DeclaringType?.FullName == typeof(NullableAttribute).FullName)
+                {
+                    var blob = reader.GetBlobReader(attribute.Value);
+                    if (blob.ReadUInt16() != 1)
+                    {
+                        throw new BadImageFormatException("Invalid nullable attribute prolog.");
+                    }
+                    return constructor.GetParameters()[0].ParameterType == typeof(byte)
+                        ? [blob.ReadByte()]
+                        : blob.ReadBytes(blob.ReadInt32());
+                }
+            }
+        }
+        return [];
+    }
+#endif
+}

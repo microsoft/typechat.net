@@ -120,8 +120,8 @@ public static class TypeEx
     internal static bool IsRequired(this MemberInfo property)
     {
 #if NET7_0_OR_GREATER
-        var json_attrib = property.GetCustomAttribute(typeof(JsonRequiredAttribute));
-        if (json_attrib is not null)
+        if (property.IsDefined(typeof(JsonRequiredAttribute)) ||
+            (property is PropertyInfo or FieldInfo && property.IsDefined(typeof(RequiredMemberAttribute))))
         {
             return true;
         }
@@ -228,8 +228,7 @@ public static class TypeEx
         keyType = typeof(string);
         valueType = typeof(object);
 
-        Type? dictionaryType = FindGenericInterface(type, typeof(IDictionary<,>)) ??
-                               FindGenericInterface(type, typeof(IReadOnlyDictionary<,>));
+        Type? dictionaryType = DictionaryInterface(type);
         if (dictionaryType is not null)
         {
             Type[] args = dictionaryType.GetGenericArguments();
@@ -263,12 +262,14 @@ public static class TypeEx
         return null;
     }
 
-    private static bool IsDictionaryShaped(this Type type)
-    {
-        return FindGenericInterface(type, typeof(IDictionary<,>)) is not null ||
-               FindGenericInterface(type, typeof(IReadOnlyDictionary<,>)) is not null ||
-               typeof(IDictionary).IsAssignableFrom(type);
-    }
+    private static Type? DictionaryInterface(Type type) =>
+        FindGenericInterface(type, typeof(IDictionary<,>)) ?? FindGenericInterface(type, typeof(IReadOnlyDictionary<,>));
+
+    internal static Type? CollectionInterface(this Type type) =>
+        DictionaryInterface(type) ?? FindGenericInterface(type, typeof(IEnumerable<>));
+
+    private static bool IsDictionaryShaped(this Type type) =>
+        DictionaryInterface(type) is not null || typeof(IDictionary).IsAssignableFrom(type);
 
     internal static IEnumerable<Type> Subclasses(this Type type)
     {

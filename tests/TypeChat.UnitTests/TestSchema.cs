@@ -91,6 +91,33 @@ public class TestSchema : TypeChatTest
         Assert.Contains("Total: number;", schema);
     }
 
+    public class ApiEntry
+    {
+        public string? Memo { get; set; }
+        public string? DisplayMemo => Memo;
+        public required string? Label { get; init; }
+        [JsonRequired] public int? Count { get; set; }
+        [Required] public string? Name { get; set; }
+    }
+
+    public interface IEntryApi
+    {
+        void Save(ApiEntry entry);
+        Task<ILists<string?>> RoundTrip(ILists<string?> input);
+    }
+
+    [Fact]
+    public void ReferencedApiClassesRetainNullSeparatelyFromOmission()
+    {
+        var schema = TypescriptExporter.GenerateAPI(typeof(IEntryApi)).Schema.Text;
+        Assert.Contains("Memo?: string | null;", schema);
+        Assert.Contains("DisplayMemo?: string | null;", schema);
+        Assert.Contains("Label: string | null;", schema);
+        Assert.Contains("Count: number | null;", schema);
+        Assert.Contains("Name: string;", schema);
+        Assert.Contains("RoundTrip(input: ((string | null)[] | null)[]): ((string | null)[] | null)[];", schema);
+    }
+
     public record Line(int Quantity)
     {
         public int Total => Quantity * 2;
@@ -285,6 +312,64 @@ public class TestSchema : TypeChatTest
         Assert.Null(result.Value.Map["key"]);
         Assert.Null(Assert.Single(result.Value.Values));
         Assert.Null(Assert.Single(result.Value.Groups["group"]));
+    }
+
+    public class Names : List<string?> { }
+    public class MoreNames : Names { }
+    public class OptionalItems<T> : List<T?> where T : class { }
+    public class OptionalGroups<T> : Dictionary<int, List<T?>?> where T : class { }
+    public class NamedValues<T> : StringMap<T?> where T : class { }
+
+    public class DerivedCollections
+    {
+        public MoreNames Names { get; set; }
+        public OptionalItems<string> Items { get; set; }
+        public OptionalGroups<string> Groups { get; set; }
+        public NamedValues<string> Values { get; set; }
+        public StringMap<List<string?>?> Other { get; set; }
+    }
+
+    [Fact]
+    public void BaseCollectionAnnotationsCombineWithSuppliedArguments()
+    {
+        var validator = new TypeValidator<DerivedCollections>();
+        string schema = validator.Schema.Schema.Text;
+        Assert.Contains("Names: (string | null)[];", schema);
+        Assert.Contains("Items: (string | null)[];", schema);
+        Assert.Contains("Groups: Record<number, (string | null)[] | null>;", schema);
+        Assert.Contains("Values: Record<string, string | null>;", schema);
+        Assert.Contains("Other: Record<string, (string | null)[] | null>;", schema);
+        var result = validator.Validate("""
+            {"Names":[null],"Items":[null],"Groups":{"1":[null],"2":null},"Values":{"x":null},"Other":{"y":[null]}}
+            """);
+        Assert.True(result.Success, result.Message);
+        Assert.Null(Assert.Single(result.Value.Names));
+        Assert.Null(Assert.Single(result.Value.Items));
+        Assert.Null(Assert.Single(result.Value.Groups[1]));
+        Assert.Null(result.Value.Groups[2]);
+        Assert.Null(result.Value.Values["x"]);
+    }
+
+    public interface INames : IEnumerable<string?> { }
+    public interface ILookup<T> : IReadOnlyDictionary<int, T?> where T : class { }
+    public interface ILists<T> : IEnumerable<List<T>?> { }
+
+    public class InterfaceCollections
+    {
+        public INames Names { get; set; }
+        public ILookup<string> Lookup { get; set; }
+        public ILists<string?> Nested { get; set; }
+        public ILists<string> NonNullElements { get; set; }
+    }
+
+    [Fact]
+    public void InterfaceAnnotationsApplyToTheRightUseOfEachType()
+    {
+        string schema = TypescriptExporter.GenerateSchema(typeof(InterfaceCollections)).Schema.Text;
+        Assert.Contains("Names: (string | null)[];", schema);
+        Assert.Contains("Lookup: Record<number, string | null>;", schema);
+        Assert.Contains("Nested: ((string | null)[] | null)[];", schema);
+        Assert.Contains("NonNullElements: (string[] | null)[];", schema);
     }
 
     public class DescribedField
