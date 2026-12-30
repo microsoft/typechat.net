@@ -76,7 +76,8 @@ public class TypescriptExporter : TypeExporter<Type>
     private TypeUseContext _types = new();
     private VocabCollection _usedVocabs;
     private readonly JsonPolymorphismSettings _polymorphism;
-    private bool _exportingApi;
+    private enum ExportContext { Schema, ApiArgument, ApiReturn }
+    private ExportContext _context;
 
     public TypescriptExporter(TextWriter writer)
         : this(new TypescriptWriter(writer))
@@ -310,24 +311,33 @@ public class TypescriptExporter : TypeExporter<Type>
         }
 
         string typeName = type.Name;
+        var returnTypes = new List<Type>();
         ExportComments(type);
         _writer.BeginInterface(typeName);
         {
             _writer.PushIndent();
-            ExportMethods(type);
+            foreach (var method in type.GetMethods(MemberFlags))
+            {
+                ExportMethod(method, returnTypes.Add);
+            }
             _writer.PopIndent();
         }
         _writer.EndInterface();
 
         AddExported(type);
-        _exportingApi = true;
         try
         {
+            // Export arguments first so a type shared with a result keeps its input
+            // contract. Types used only for results retain the getter annotations.
+            _context = ExportContext.ApiArgument;
+            ExportPending();
+            _context = ExportContext.ApiReturn;
+            AddPending(returnTypes);
             ExportPending();
         }
         finally
         {
-            _exportingApi = false;
+            _context = ExportContext.Schema;
         }
 
         return this;
@@ -408,10 +418,9 @@ public class TypescriptExporter : TypeExporter<Type>
         return this;
     }
 
-    private Dictionary<MemberInfo, JsonPropertyInfo>? GetInputMembers(Type type)
+    private Dictionary<MemberInfo, JsonPropertyInfo?>? GetInputMembers(Type type)
     {
-        // API return types and non-object contracts use the existing reflection export.
-        if (_exportingApi || type.ContainsGenericParameters)
+        if (_context == ExportContext.ApiReturn || type.ContainsGenericParameters)
         {
             return null;
         }
@@ -420,37 +429,52 @@ public class TypescriptExporter : TypeExporter<Type>
         {
             return null;
         }
-        return contract.Properties
-            .Where(property => property.AttributeProvider is MemberInfo && IsInput(property, contract))
-            .ToDictionary(property => (MemberInfo)property.AttributeProvider);
+        var members = new Dictionary<MemberInfo, JsonPropertyInfo?>();
+        foreach (var property in contract.Properties)
+        {
+            if (property.AttributeProvider is not MemberInfo member)
+            {
+                continue;
+            }
+            if (IsInput(property, contract))
+            {
+                members.Add(member, property);
+            }
+            else if (_context == ExportContext.ApiArgument && property.Get is not null)
+            {
+                // Keep computed results in a shared API type, without an input binding.
+                members.Add(member, null);
+            }
+        }
+        return members;
     }
 
-    private static bool IsInput(JsonPropertyInfo property, JsonTypeInfo contract)
+    private static bool CanAssign(JsonPropertyInfo property) =>
+        property.Set is not null || (property.Get is not null && property.AssociatedParameter is not null);
+
+    internal static bool IsInput(JsonPropertyInfo property, JsonTypeInfo contract, bool allowPopulate = true)
     {
-        if (property.Set is not null)
+        if (CanAssign(property))
         {
             return true;
         }
-        if (property.Get is null)
-        {
-            return false;
-        }
-        if (property.AssociatedParameter is not null)
-        {
-            return true;
-        }
-        if ((property.ObjectCreationHandling ?? contract.PreferredPropertyObjectCreationHandling) != JsonObjectCreationHandling.Populate ||
+        if (!allowPopulate || property.Get is null ||
+            (property.ObjectCreationHandling ?? contract.PreferredPropertyObjectCreationHandling) != JsonObjectCreationHandling.Populate ||
             property.PropertyType.IsValueType)
         {
             return false;
         }
-        JsonTypeInfo target = s_inputOptions.GetTypeInfo(property.PropertyType);
+        JsonTypeInfo target = contract.Options.GetTypeInfo(property.PropertyType);
         return target.Kind == JsonTypeInfoKind.Object || target.CreateObject is not null;
     }
 
-    private bool CanInheritInput(MemberInfo member, JsonPropertyInfo input, JsonPropertyInfo inherited)
+    private bool CanInheritInput(MemberInfo member, JsonPropertyInfo? input, JsonPropertyInfo? inherited)
     {
-        if (input.IsRequired != inherited.IsRequired)
+        if (input is null || inherited is null)
+        {
+            return input == inherited;
+        }
+        if (input.IsRequired != inherited.IsRequired || CanAssign(input) != CanAssign(inherited))
         {
             return false;
         }
@@ -476,7 +500,7 @@ public class TypescriptExporter : TypeExporter<Type>
     }
 #endif
 
-    private void ExportMembers(Type type, Dictionary<MemberInfo, JsonPropertyInfo>? inputs)
+    private void ExportMembers(Type type, Dictionary<MemberInfo, JsonPropertyInfo?>? inputs)
     {
         IEnumerable<MemberInfo> members = inputs?.Keys ?? type.GetProperties(MemberFlags)
             .Cast<MemberInfo>().Concat(type.GetFields(MemberFlags)).Where(member => !member.IsIgnore());
@@ -495,17 +519,7 @@ public class TypescriptExporter : TypeExporter<Type>
         }
     }
 
-    private TypescriptExporter ExportMethods(Type type)
-    {
-        MethodInfo[] methods = type.GetMethods(MemberFlags);
-        foreach (var method in methods)
-        {
-            ExportMethod(method);
-        }
-        return this;
-    }
-
-    private TypescriptExporter ExportMethod(MethodInfo methodInfo)
+    private void ExportMethod(MethodInfo methodInfo, Action<Type> deferReturn)
     {
         ExportComments(methodInfo);
         _writer.BeginMethodDeclare(methodInfo.Name);
@@ -517,8 +531,7 @@ public class TypescriptExporter : TypeExporter<Type>
                 ExportParameter(parameter, i, parameters.Length);
             }
         }
-        _writer.EndMethodDeclare(NullableDataType(_types.Parameter(methodInfo.ReturnParameter)));
-        return this;
+        _writer.EndMethodDeclare(NullableDataType(_types.Parameter(methodInfo.ReturnParameter), deferReturn));
     }
 
     private TypescriptExporter ExportComments(MemberInfo member)
@@ -553,9 +566,10 @@ public class TypescriptExporter : TypeExporter<Type>
         _writer.SOL().Name(PropertyKey(member), optional).Colon().Space();
         if (!variable.Type.IsString() || !ExportJsonVocab(member))
         {
-            _writer.Name(DataType(variable));
+            _writer.Name(DataType(variable, AddPending));
         }
-        if (allowsNull)
+        // Populate can add nullable elements, but cannot replace a getter with null.
+        if (allowsNull && (input is null || CanAssign(input)))
         {
             _writer.Space().Or().Space().Append("null");
         }
@@ -565,7 +579,7 @@ public class TypescriptExporter : TypeExporter<Type>
     private void ExportParameter(ParameterInfo parameter, int i, int count)
     {
         var type = _types.Parameter(parameter);
-        _writer.Parameter(parameter.Name, DataType(type), i, count, nullable: type.IsNullable);
+        _writer.Parameter(parameter.Name, DataType(type, AddPending), i, count, nullable: type.IsNullable);
         AddPending(parameter.ParameterType);
     }
 
@@ -651,25 +665,25 @@ public class TypescriptExporter : TypeExporter<Type>
         return this;
     }
 
-    private string NullableDataType(TypeUse use) => DataType(use) + (use.IsNullable ? " | null" : "");
+    private string NullableDataType(TypeUse use, Action<Type> enqueue) => DataType(use, enqueue) + (use.IsNullable ? " | null" : "");
 
-    private string DataType(TypeUse use)
+    private string DataType(TypeUse use, Action<Type> enqueue)
     {
         Type type = use.Type;
         if (type.IsTask())
         {
-            return NullableDataType(new TypeUse(type.GetGenericType() ?? typeof(void)));
+            return NullableDataType(new TypeUse(type.GetGenericType() ?? typeof(void)), enqueue);
         }
 
         if (type.IsDictionary(out Type keyType, out Type valueType))
         {
-            return $"Record<{MapKeyType(keyType)}, {NullableDataType(use.Element(valueType))}>";
+            return $"Record<{MapKeyType(keyType)}, {NullableDataType(use.Element(valueType), enqueue)}>";
         }
 
         if (type.IsArrayLike(out Type elementType))
         {
             TypeUse element = use.Element(elementType);
-            string name = DataType(element);
+            string name = DataType(element, enqueue);
             return (element.IsNullable ? $"({name} | null)" : name) + Typescript.Punctuation.Array;
         }
 
@@ -685,7 +699,7 @@ public class TypescriptExporter : TypeExporter<Type>
         if (string.IsNullOrEmpty(typeName))
         {
             typeName = InterfaceName(type, false);
-            AddPending(type);
+            enqueue(type);
         }
         return typeName;
     }

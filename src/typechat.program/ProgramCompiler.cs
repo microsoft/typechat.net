@@ -212,6 +212,11 @@ public class ProgramCompiler
         LinqExpression[] items = new LinqExpression[expressions.Length];
         for (int i = 0; i < expressions.Length; ++i)
         {
+            if (expressions[i] is ArrayExpr array && itemType?.IsArray == true)
+            {
+                items[i] = Compile(array, itemType.GetElementType());
+                continue;
+            }
             items[i] = Compile(expressions[i]);
             if (itemType is not null)
             {
@@ -356,7 +361,7 @@ public class ProgramCompiler
             //
             // Direct cast not available. Serialize to JsonNode
             //
-            srcExpr = LinqExpression.Call(CompilerApi.SerializeMethod.Method, srcExpr);
+            srcExpr = LinqExpression.Call(CompilerApi.SerializeMethod.Method, LinqExpression.Convert(srcExpr, typeof(object)));
         }
         return LinqExpression.Convert(srcExpr, typeof(JsonNode));
     }
@@ -443,7 +448,7 @@ public class ProgramCompiler
 
         public static JsonNode Serialize(object obj)
         {
-            return JsonSerializer.SerializeToNode(obj);
+            return JsonSerializer.SerializeToNode(obj, JsonProgramConvertor.ArgumentOptions);
         }
 
         public static JsonObject AddNode(JsonObject obj, string name, JsonNode node)

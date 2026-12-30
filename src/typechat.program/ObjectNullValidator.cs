@@ -1,5 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Text.Json.Serialization.Metadata;
+
 namespace Microsoft.TypeChat;
 
 // Validate literals against the target API before any calls run. A nested function
@@ -17,7 +19,7 @@ internal sealed class ObjectNullValidator(ApiTypeInfo? api) : ProgramVisitor
             {
                 continue;
             }
-            if (api is null || argument is not ObjectExpr)
+            if (api is null || argument is not (ObjectExpr or ArrayExpr))
             {
                 throw new ProgramException(ProgramException.ErrorCode.JsonValueTypeNotSupported,
                     "Null literals require a nullable member of a typed object argument.");
@@ -28,7 +30,7 @@ internal sealed class ObjectNullValidator(ApiTypeInfo? api) : ProgramVisitor
                 ProgramException.ThrowArgCountMismatch(call, parameters.Length, call.Args.Length);
             }
             _types ??= new TypeUseContext();
-            Check(argument, _types.Parameter(parameters[i]), parameters[i].Name);
+            Check(argument, _types.Parameter(parameters[i]), parameters[i].Name, insideObject: false);
         }
         base.VisitFunction(call);
     }
@@ -41,20 +43,20 @@ internal sealed class ObjectNullValidator(ApiTypeInfo? api) : ProgramVisitor
         _ => false
     };
 
-    private void Check(Expression expression, TypeUse target, string path)
+    private void Check(Expression expression, TypeUse target, string path, bool insideObject)
     {
-        if (expression is ValueExpr && target.IsNullable)
+        if (expression is ValueExpr && insideObject && target.IsNullable)
         {
             return;
         }
-        if (expression is ArrayExpr array && target.Type.IsArrayLike(out Type element))
+        if (expression is ArrayExpr array && (insideObject || target.Type.IsArray) && target.Type.IsArrayLike(out Type element))
         {
             var item = target.Element(element);
             for (int i = 0; i < array.Value.Length; i++)
             {
                 if (ContainsNull(array.Value[i]))
                 {
-                    Check(array.Value[i], item, $"{path}[{i}]");
+                    Check(array.Value[i], item, $"{path}[{i}]", insideObject);
                 }
             }
             return;
@@ -62,7 +64,7 @@ internal sealed class ObjectNullValidator(ApiTypeInfo? api) : ProgramVisitor
         if (expression is ObjectExpr obj)
         {
             TypeUse? mapValue = target.Type.IsDictionary(out _, out Type valueType) ? target.Element(valueType) : null;
-            var properties = mapValue is null ? JsonProgramConvertor.ArgumentOptions.GetTypeInfo(target.Type).Properties : null;
+            var contract = mapValue is null ? ResolveContract(target.Type, obj, path) : null;
             foreach (var pair in obj.Value)
             {
                 Expression value = pair.Value;
@@ -73,12 +75,12 @@ internal sealed class ObjectNullValidator(ApiTypeInfo? api) : ProgramVisitor
                 string memberPath = $"{path}.{pair.Key}";
                 if (mapValue is TypeUse item)
                 {
-                    Check(value, item, memberPath);
+                    Check(value, item, memberPath, insideObject: true);
                     continue;
                 }
-                var property = properties.FirstOrDefault(p => p.Name == pair.Key);
+                var property = contract.Properties.FirstOrDefault(p => p.Name == pair.Key);
                 if (property?.AttributeProvider is not MemberInfo member ||
-                    (property.Set is null && property.AssociatedParameter is null))
+                    !TypescriptExporter.IsInput(property, contract, allowPopulate: value is not ValueExpr))
                 {
                     throw InvalidNull(memberPath);
                 }
@@ -91,11 +93,45 @@ internal sealed class ObjectNullValidator(ApiTypeInfo? api) : ProgramVisitor
                     }
                     continue;
                 }
-                Check(value, input, memberPath);
+                Check(value, input, memberPath, insideObject: true);
             }
             return;
         }
         throw InvalidNull(path);
+    }
+
+    private static JsonTypeInfo ResolveContract(Type type, ObjectExpr obj, string path)
+    {
+        var contract = JsonProgramConvertor.ArgumentOptions.GetTypeInfo(type);
+        var options = contract.PolymorphismOptions;
+        if (options is null || !obj.Value.TryGetValue(options.TypeDiscriminatorPropertyName, out var discriminator))
+        {
+            return contract;
+        }
+
+        // Match only literal discriminator values registered with System.Text.Json.
+        object? id = discriminator switch
+        {
+            ValueExpr { ValueType: JsonValueKind.String } text => text.Value.GetString(),
+            ValueExpr { ValueType: JsonValueKind.Number } number when number.Value.TryGetInt32(out int n) => n,
+            _ => null
+        };
+        if (id is not null)
+        {
+            foreach (var derived in options.DerivedTypes)
+            {
+                if (id.Equals(derived.TypeDiscriminator))
+                {
+                    return contract.Options.GetTypeInfo(derived.DerivedType);
+                }
+            }
+            if (options.IgnoreUnrecognizedTypeDiscriminators)
+            {
+                return contract;
+            }
+        }
+        throw new ProgramException(ProgramException.ErrorCode.TypeMismatch,
+            $"Invalid type discriminator at {path}.{options.TypeDiscriminatorPropertyName}.");
     }
 
     private static ProgramException InvalidNull(string path) =>

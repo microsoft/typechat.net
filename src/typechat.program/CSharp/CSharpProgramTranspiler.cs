@@ -16,6 +16,7 @@ namespace Microsoft.TypeChat.CSharp;
 public class CSharpProgramTranspiler
 {
     private const string DefaultClassName = "Program";
+    private const string ArgumentOptions = "new JsonSerializerOptions { IncludeFields = true }";
     private static readonly string[] s_standardNamespaces = new[] { "System", "System.Text", "System.Text.Json", "System.Text.Json.Nodes" };
 
     private readonly Type _apiType;
@@ -74,6 +75,7 @@ public class CSharpProgramTranspiler
         ArgumentVerify.ThrowIfNull(program, nameof(program));
 
         new ObjectNullValidator(_apiTypeInfo).Visit(program);
+        Clear();
         var (buffer, writer) = BeginBlock();
         {
             _minIndent = 1;
@@ -82,14 +84,6 @@ public class CSharpProgramTranspiler
             writer.BeginClass(_className);
             {
                 writer.Append(CompileProgramMethods(program));
-                //
-                // Emit all blocks generated during compilation
-                //
-                writer.EOL();
-                foreach (string block in _blocks)
-                {
-                    writer.Append(block).EOL();
-                }
             }
             writer.EndClass();
         }
@@ -99,6 +93,7 @@ public class CSharpProgramTranspiler
     private void Clear()
     {
         _objectId = 0;
+        _minIndent = 0;
         _blocks.Clear();
     }
 
@@ -113,7 +108,13 @@ public class CSharpProgramTranspiler
             writer.EndDeclareMethod();
             writer.BeginMethodBody();
             {
+                _minIndent = 2;
                 Compile(writer, program.Steps);
+                // Object factories need the API and earlier step results in scope.
+                foreach (string block in _blocks)
+                {
+                    writer.EOL().Append(block);
+                }
             }
             writer.EndMethodBody();
         }
@@ -178,11 +179,7 @@ public class CSharpProgramTranspiler
                     break;
 
                 case ArrayExpr arrayExpr:
-                    writer.Append(
-                        Compile(arrayExpr, param.ParameterType.IsArray ?
-                                param.ParameterType.GetElementType().Name :
-                                null)
-                    );
+                    writer.Append(Compile(arrayExpr, param.ParameterType.GetElementType()));
                     break;
 
                 case ObjectExpr objExpr:
@@ -215,7 +212,7 @@ public class CSharpProgramTranspiler
                 return Compile(value);
 
             case ArrayExpr array:
-                return Compile(array, CSharpLang.Types.Dynamic);
+                return Compile(array, null);
 
             case ObjectExpr obj:
                 return Compile(obj);
@@ -246,35 +243,29 @@ public class CSharpProgramTranspiler
         return ResultVar(resultRef.Ref);
     }
 
-    private string Compile(ArrayExpr arrayExpr, string type)
+    private string Compile(ArrayExpr arrayExpr, Type? itemType)
     {
         var (sw, writer) = BeginBlock();
+        writer.BeginArray(itemType?.Name ?? CSharpLang.Types.Dynamic);
+        for (int i = 0; i < arrayExpr.Value.Length; ++i)
         {
-            Compile(writer, arrayExpr.Value, type);
-        }
-        return EndBlock(sw, writer, false);
-    }
-
-    private string Compile(Expression[] expressions, string type = null)
-    {
-        var (sw, writer) = BeginBlock();
-        {
-            Compile(writer, expressions, type);
-        }
-        return EndBlock(sw, writer, false);
-    }
-
-    private void Compile(CSharpWriter writer, Expression[] expressions, string type)
-    {
-        writer.BeginArray(type);
-        {
-            for (int i = 0; i < expressions.Length; ++i)
+            if (i > 0) { writer.ArgSep(); }
+            var item = arrayExpr.Value[i];
+            if (item is ArrayExpr array && itemType?.IsArray == true)
             {
-                if (i > 0) { writer.ArgSep(); }
-                writer.Append(Compile(expressions[i]));
+                writer.Append(Compile(array, itemType.GetElementType()));
+            }
+            else if (item is ObjectExpr obj && itemType is not null)
+            {
+                CastFromJsonObject(writer, Compile(obj), itemType);
+            }
+            else
+            {
+                writer.Append(Compile(item));
             }
         }
         writer.EndArray();
+        return EndBlock(sw, writer, false);
     }
 
     /// <summary>
@@ -289,7 +280,7 @@ public class CSharpProgramTranspiler
         string methodName = "NewJsonObject_" + _objectId;
         var (buffer, writer) = BeginBlock();
         {
-            writer.DeclareMethod(methodName, nameof(JsonObject));
+            writer.SOL().Append(nameof(JsonObject)).Space().Append(methodName).LParan().RParan().EOL();
             writer.BeginMethodBody();
             {
                 writer.SOL();
@@ -309,6 +300,10 @@ public class CSharpProgramTranspiler
                                 Compile(call),
                                 _apiTypeInfo[call.Name].ReturnType.ParameterType
                             );
+                            break;
+
+                        case ResultReference reference:
+                            AddJsonProperty(writer, jsonObj, property.Key, Compile(reference), typeof(object));
                             break;
 
                         case ValueExpr value:
@@ -353,7 +348,7 @@ public class CSharpProgramTranspiler
                     //
                     // Direct cast not available. Serialize to JsonNode first
                     //
-                    writer.StaticCall("JsonSerializer.SerializeToNode", value, CSharpLang.TypeOf(valueType.Name));
+                    writer.StaticCall("JsonSerializer.SerializeToNode<object>", value, ArgumentOptions);
                 }
             }
             else
@@ -366,12 +361,15 @@ public class CSharpProgramTranspiler
 
     private void CastFromJsonObject(CSharpWriter writer, string jsonObj, Type type)
     {
-        if (!typeof(JsonObject).IsAssignableFrom(type))
+        if (type.IsJsonObject())
+        {
+            writer.Append(jsonObj);
+        }
+        else
         {
             string targetType = type.Name;
             writer.Cast(targetType);
-            writer.StaticCall("JsonSerializer.Deserialize", jsonObj, CSharpLang.TypeOf(targetType),
-                "new JsonSerializerOptions { IncludeFields = true }");
+            writer.StaticCall("JsonSerializer.Deserialize", jsonObj, CSharpLang.TypeOf(targetType), ArgumentOptions);
         }
     }
 

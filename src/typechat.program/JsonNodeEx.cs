@@ -13,7 +13,7 @@ internal static class JsonNodeEx
     {
         if (obj is null)
         {
-            return obj;
+            return null;
         }
 
         if (obj is dynamic[] darray)
@@ -39,6 +39,14 @@ internal static class JsonNodeEx
             return jsonArray;
         }
 
-        return obj;
+        if (obj is JsonNode node)
+        {
+            return node.Parent is null ? node : node.DeepClone();
+        }
+        if (((object)obj).GetType().IsConvertibleToJsonNode())
+        {
+            return obj;
+        }
+        return JsonSerializer.SerializeToNode((object)obj, JsonProgramConvertor.ArgumentOptions);
     }
 }

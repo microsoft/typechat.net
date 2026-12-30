@@ -83,6 +83,7 @@ public class TestSchema : TypeChatTest
     public interface IInvoiceApi
     {
         Invoice GetInvoice();
+        DefaultNamedItem[] GetItems();
     }
 
     [Fact]
@@ -90,6 +91,8 @@ public class TestSchema : TypeChatTest
     {
         string schema = TypescriptExporter.GenerateAPI(typeof(IInvoiceApi)).Schema.Text;
         Assert.Contains("Total: number;", schema);
+        Assert.Contains("interface DefaultNamedItem extends NamedItem", schema);
+        Assert.Contains("Name: string;", schema);
     }
 
     public class ApiEntry
@@ -146,6 +149,14 @@ public class TestSchema : TypeChatTest
         Assert.DoesNotContain("Summary", schema);
     }
 
+    [Fact]
+    public void PopulatedGettersAllowNullElementsButNotNullReplacement()
+    {
+        const string names = "Names?: (string | null)[];";
+        Assert.Contains(names, TypescriptExporter.GenerateSchema(typeof(ProgramOrder)).Schema.Text);
+        Assert.Contains(names, TypescriptExporter.GenerateAPI(typeof(IEntryProgram)).Schema.Text);
+    }
+
     public class Item
     {
         public Item() { }
@@ -180,6 +191,21 @@ public class TestSchema : TypeChatTest
 
     public class DefaultNamedItem(string? name) : NamedItem(name ?? "default") { }
     public class SameNamedItem(string name) : NamedItem(name) { }
+
+    public interface INamedItemApi
+    {
+        Invoice Save(DefaultNamedItem[] items);
+        SameNamedItem Copy(SameNamedItem item);
+    }
+
+    [Fact]
+    public void ApiInputsUseConcreteConstructorsWithoutLosingComputedOutputs()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(INamedItemApi)).Schema.Text;
+        Assert.Matches(@"interface DefaultNamedItem\s*\{[^}]*Name\?: string \| null;", schema);
+        Assert.Contains("interface SameNamedItem extends NamedItem", schema);
+        Assert.Matches(@"interface Invoice\s*\{[^}]*Total: number;", schema);
+    }
 
     [Fact]
     public void DerivedConstructorCanAcceptNullForAnInheritedGetter()

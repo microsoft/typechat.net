@@ -22,9 +22,42 @@ public class ProgramEntry
     [Required] public string? Category { get; set; } = "category";
 }
 
+[JsonPolymorphic]
+[JsonDerivedType(typeof(PizzaItem), "Pizza")]
+public abstract class ProgramItem { }
+
+public class PizzaItem : ProgramItem
+{
+    [JsonPropertyName("size")] public string? Size { get; set; } = "large";
+    public int Quantity { get; set; } = 1;
+}
+
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
+[JsonDerivedType(typeof(NumberedItem), 7)]
+public abstract class CustomItem { }
+
+public class NumberedItem : CustomItem
+{
+    public int? Number { get; set; } = 1;
+}
+
+public class ProgramOrder
+{
+    [JsonPropertyName("items")] public ProgramItem[] Items { get; set; }
+    public CustomItem Detail { get; set; }
+    [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
+    public List<string?>? Names { get; } = ["initial"];
+    public List<string?> Unbound { get; } = [];
+    public ProgramEntry Previous { get; set; }
+    public ProgramEntry Current { get; set; }
+}
+
 public interface IEntryProgram
 {
     ProgramEntry Read(ProgramEntry entry);
+    ProgramEntry?[] Save(ProgramEntry?[] entries);
+    ProgramEntry?[][] SaveRows(ProgramEntry?[][] rows);
+    ProgramOrder Order(ProgramOrder order);
 }
 
 public class TestNullableProgram
@@ -37,6 +70,24 @@ public class TestNullableProgram
         {
             Calls++;
             return entry;
+        }
+
+        public ProgramEntry?[] Save(ProgramEntry?[] entries)
+        {
+            Calls++;
+            return entries;
+        }
+
+        public ProgramEntry?[][] SaveRows(ProgramEntry?[][] rows)
+        {
+            Calls++;
+            return rows;
+        }
+
+        public ProgramOrder Order(ProgramOrder order)
+        {
+            Calls++;
+            return order;
         }
     }
 
@@ -87,6 +138,75 @@ public class TestNullableProgram
         CheckEntry((ProgramEntry)result.Value.Run(new EntryProgram()));
     }
 
+    private static async Task CheckExecution<T>(string source, Action<T> check)
+    {
+        using var program = Json.Parse<Program>(source);
+        var api = new Api<IEntryProgram>(new EntryProgram());
+        check((T)program.Run(api));
+        check((T)await program.RunAsync(api));
+        var validation = new ProgramValidator<IEntryProgram>(api).ValidateProgram(program);
+        Assert.True(validation.Success, validation.Message);
+        check((T)program.Run(api));
+        var compiled = CSharpProgramCompiler.Compile(program, api.Type);
+        Assert.True(compiled.Success, compiled.Message);
+        check((T)compiled.Value.Run(api.Implementation));
+    }
+
+    [Fact]
+    public Task ArrayArgumentsValidateMembersOfEachObject() =>
+        CheckExecution<ProgramEntry[]>("""
+            {"@steps":[{"@func":"Save","@args":[[{"Count":1},{"Count":null,"memo":null}]]}]}
+            """, entries =>
+        {
+            Assert.Equal("initial", entries[0].Memo);
+            Assert.Null(entries[1].Count);
+            Assert.Null(entries[1].Memo);
+        });
+
+    [Fact]
+    public Task NestedArraysKeepTheirObjectElementType() =>
+        CheckExecution<ProgramEntry[][]>("""
+            {"@steps":[{"@func":"SaveRows","@args":[[[],[{"Count":null}]]]}]}
+            """, rows =>
+        {
+            Assert.Empty(rows[0]);
+            Assert.Null(Assert.Single(rows[1]).Count);
+        });
+
+    [Fact]
+    public Task DiscriminatorsSelectTheConcreteMemberContract() =>
+        CheckExecution<ProgramOrder>("""
+            {"@steps":[{"@func":"Order","@args":[{
+                "items":[{"$type":"Pizza","size":null}],"Detail":{"kind":7,"Number":null}
+            }]}]}
+            """, order =>
+        {
+            Assert.Null(Assert.IsType<PizzaItem>(Assert.Single(order.Items)).Size);
+            Assert.Null(Assert.IsType<NumberedItem>(order.Detail).Number);
+        });
+
+    [Fact]
+    public Task PopulateAddsNullableItemsWithoutReplacingTheGetter() =>
+        CheckExecution<ProgramOrder>("""
+            {"@steps":[{"@func":"Order","@args":[{"Names":[null,"last"]}]}]}
+            """, order => Assert.Equal(["initial", null, "last"], order.Names));
+
+    [Fact]
+    public Task EmbeddedResultsAndReferencesPreservePublicFields() =>
+        CheckExecution<ProgramOrder>("""
+            {"@steps":[
+                {"@func":"Read","@args":[{"Count":1,"Revision":37}]},
+                {"@func":"Order","@args":[{
+                    "Previous":{"@ref":0},
+                    "Current":{"@func":"Read","@args":[{"Count":2,"Revision":null}]}
+                }]}
+            ]}
+            """, order =>
+        {
+            Assert.Equal(37, order.Previous.Revision);
+            Assert.Null(order.Current.Revision);
+        });
+
     [Theory]
     [InlineData("null")]
     [InlineData("""{"Count":1,"Id":null}""")]
@@ -94,11 +214,19 @@ public class TestNullableProgram
     [InlineData("""{"Count":1,"Category":null}""")]
     [InlineData("""{"Count":1,"Unknown":null}""")]
     [InlineData("""{"Count":1,"Names":["value",null]}""")]
-    public async Task InvalidNullsAreRejectedBeforeCallingTheApi(string argument)
+    [InlineData("[null]", "Save")]
+    [InlineData("[[null]]", "SaveRows")]
+    [InlineData("""[{"Count":1,"Title":null}]""", "Save")]
+    [InlineData("""{"items":[{"$type":"Pizza","Quantity":null}]}""", "Order")]
+    [InlineData("""{"items":[{"$type":"Unknown","size":null}]}""", "Order")]
+    [InlineData("""{"Detail":{"kind":"7","Number":null}}""", "Order")]
+    [InlineData("""{"Names":null}""", "Order")]
+    [InlineData("""{"Unbound":[null]}""", "Order")]
+    public async Task InvalidNullsAreRejectedBeforeCallingTheApi(string argument, string method = "Read")
     {
         var implementation = new EntryProgram();
         var api = new Api<IEntryProgram>(implementation);
-        using var program = Json.Parse<Program>("{\"@steps\":[{\"@func\":\"Read\",\"@args\":[" + argument + "]}]}");
+        using var program = Json.Parse<Program>($$"""{"@steps":[{"@func":"{{method}}","@args":[{{argument}}]}]}""");
         Assert.False(new ProgramValidator<IEntryProgram>(api).ValidateProgram(program).Success);
         Assert.Throws<ProgramException>(() => program.Run(api));
         await Assert.ThrowsAsync<ProgramException>(() => program.RunAsync(api));
