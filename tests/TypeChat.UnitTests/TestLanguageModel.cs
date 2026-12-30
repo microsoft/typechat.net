@@ -238,10 +238,11 @@ public class TestLanguageModel : TypeChatTest
     [InlineData("""{"choices":[{}]}""")]
     [InlineData("""{"choices":[{"message":null}]}""")]
     [InlineData("""{"choices":[{"message":{}}]}""")]
-    [InlineData("""{"choices":[{"message":{"role":false,"content":"hello"}}]}""")]
+    [InlineData("""{"choices":[{"message":{"role":false,"content":"partial"}}]}""", "partial")]
+    [InlineData("""{"choices":[{"message":{"role":{},"content":""}}]}""", "")]
     [InlineData("""{"choices":[{"message":{"content":null}}]}""")]
     [InlineData("""{"choices":[{"message":{"content":[]}}]}""")]
-    public async Task MalformedChatReplyCannotTriggerRepair(string body)
+    public async Task MalformedChatReplyCannotTriggerRepair(string body, string? expectedText = null)
     {
         var reply = JsonNode.Parse(body);
         reply["model"] = "chat-model";
@@ -262,7 +263,18 @@ public class TestLanguageModel : TypeChatTest
         Assert.Equal(15, info.Usage.TotalTokens);
         Assert.Equal(handler.JsonResponse, info.Raw.Value.GetRawText());
         Assert.Equal(choice is null ? null : CompletionFinishReason.Length, info.FinishReason);
-        Assert.False(error.Data.Contains(FailureInfo.ExceptionDataKey));
+        if (expectedText is null)
+        {
+            Assert.False(error.Data.Contains(FailureInfo.ExceptionDataKey));
+        }
+        else
+        {
+            Assert.Contains("role", error.Message);
+            Assert.DoesNotContain("partial", error.Message);
+            var failure = Assert.IsType<FailureInfo>(error.Data[FailureInfo.ExceptionDataKey]);
+            Assert.Equal(expectedText, failure.ResponseText);
+            Assert.False(failure.HasValue);
+        }
     }
 
     [Theory]

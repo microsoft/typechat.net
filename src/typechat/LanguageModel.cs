@@ -485,7 +485,12 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         }
         var message = Field(choice, "message");
         var role = Field(message, "role");
-        if ((HasValue(role) && !TryReadString(role, out _)) || !TryReadString(Field(message, "content"), out var content))
+        bool hasContent = TryReadString(Field(message, "content"), out var content);
+        if (HasValue(role) && !TryReadString(role, out _))
+        {
+            throw CompletionError("Chat Completions returned a malformed message role.", info, content);
+        }
+        if (!hasContent)
         {
             throw CompletionError("Chat Completions returned no message text.", info);
         }
