@@ -63,8 +63,9 @@ name means it may be omitted: `[JsonRequired] public int? Count { get; set; }`
 becomes `Count: number | null`, while an ordinary nullable integer becomes
 `Count?: number | null`. In contrast, DataAnnotations `[Required]` excludes
 `null` on the annotated member. Constructor-bound inputs use the concrete
-constructor's annotations. Nullable properties also retain `| null` on classes
-referenced by program APIs.
+constructor's annotations, including for objects passed to program APIs in
+arrays. API schemas keep computed members and use getter annotations for types
+used only as results.
 
 The .NET 8 schema target combines nullable reference annotations on collection
 bases and interfaces with the supplied type arguments. Annotations declared
@@ -255,11 +256,18 @@ program.Run(api);
 
 Typed object arguments distinguish an omitted member from an explicit `null`.
 For example, omitting `Memo` keeps its initializer, while `{"Memo":null}` clears
-a nullable `Memo`. Object binding includes public fields and properties. Null
-literals in a member's collection follow its element or dictionary value type.
-The compiler and interpreter check these literals against the API before calling
-it. Non-nullable and `[Required]` members reject null. Standalone null arguments
-and untyped interpreter callbacks do not gain null support.
+a nullable `Memo`. Public fields and properties are preserved when a nested
+function call or `@ref` supplies an object member.
+
+The compiler and interpreter check null literals before calling the API, including
+in objects passed in arrays. For polymorphic inputs, the literal discriminator
+selects a subtype registered with `System.Text.Json`. Collection elements and
+dictionary values follow their own nullability. A getter-only collection configured
+with `JsonObjectCreationHandling.Populate` can accept nullable elements without
+allowing the collection itself to be replaced with `null`.
+Non-nullable and `[Required]` members reject null. Standalone null arguments,
+bare null elements in array arguments and null literals in untyped interpreter
+callbacks remain unsupported.
 
 ## Microsoft.TypeChat.SemanticKernel ##
 
@@ -446,9 +454,11 @@ deployment name. Switching between the v1 APIs preserves the v1 path. For older 
 Azure endpoints, enabling Responses also requires an `ApiVersion` that supports Responses,
 such as `2025-04-01-preview`; the legacy default API version is not suitable.
 
-The REST adapter throws `JsonException` before validation or repair if a Chat Completions
-reply lacks a first message with string content (including explicit `null`), or a Responses
-reply has no text, contains a malformed output item or message part, reports an error,
+The REST adapter throws `JsonException` before validation or repair if the first Chat
+Completions message is missing, has missing or non-string `content` (including `null`),
+or has a non-null `role` that is not a string. A malformed role does not discard
+available message text. A Responses reply is rejected if it has no text, contains a
+malformed output item or message part, reports an error,
 has non-null `incomplete_details`, or reports a status other than `completed` on the response
 or an output item. Missing or null status is allowed. Each item and part needs a nonblank
 string `type`, and `output_text` parts need string `text`.
