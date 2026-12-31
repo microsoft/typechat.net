@@ -8,7 +8,7 @@ namespace Microsoft.TypeChat;
 // has its own parameter types, not the type of the property that receives its result.
 internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisitor
 {
-    private TypeUseContext? _types;
+    private readonly TypeUseContext _types = new();
 
     protected override void VisitFunction(FunctionCall call)
     {
@@ -21,90 +21,21 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
         {
             var argument = call.Args[i];
             var parameter = parameters?[i];
-            if (parameter is not null && (argument is ArrayExpr or ObjectExpr || parameter.ParameterType.IsJsonDom()))
+            if (parameter is null || argument is ValueExpr { ValueType: JsonValueKind.Null })
             {
-                CheckShape(argument, parameter.ParameterType, parameter.Name);
-            }
-            if (!ContainsNull(argument))
-            {
+                if (ContainsNull(argument))
+                {
+                    throw new ProgramException(ProgramException.ErrorCode.JsonValueTypeNotSupported,
+                        "Null literals require a nullable member of a typed object argument.");
+                }
                 continue;
             }
-            if (parameter is null || argument is not (ObjectExpr or ArrayExpr))
+            if (argument is ArrayExpr or ObjectExpr || parameter.ParameterType.RequiresJsonBinding(argument))
             {
-                throw new ProgramException(ProgramException.ErrorCode.JsonValueTypeNotSupported,
-                    "Null literals require a nullable member of a typed object argument.");
+                Check(argument, _types.Parameter(parameter), parameter.Name, insideObject: false);
             }
-            _types ??= new TypeUseContext();
-            Check(argument, _types.Parameter(parameter), parameter.Name, insideObject: false);
         }
         base.VisitFunction(call);
-    }
-
-    private static void CheckShape(Expression expression, Type type, string path)
-    {
-        if (expression is FunctionCall or ResultReference or ValueExpr { ValueType: JsonValueKind.Null })
-        {
-            return;
-        }
-        type = type.GetNullableValueType() ?? type;
-        if (!type.IsFreeFormJson() && type.IsArrayLike(out var element) && expression is ArrayExpr array)
-        {
-            for (int i = 0; i < array.Value.Length; i++)
-            {
-                CheckShape(array.Value[i], element, $"{path}[{i}]");
-            }
-            return;
-        }
-
-        // Check collection literals without invoking application constructors or converters.
-        bool compatible = type switch
-        {
-            _ when type == typeof(JsonObject) => expression is ObjectExpr,
-            _ when type == typeof(JsonArray) => expression is ArrayExpr,
-            _ when type == typeof(JsonValue) => expression is ValueExpr,
-            _ when type.IsFreeFormJson() => true,
-            _ when type.IsString() => expression.ValueType == JsonValueKind.String,
-            _ when type.IsBoolean() => expression.ValueType is JsonValueKind.True or JsonValueKind.False,
-            _ when type.IsNumber() && !type.IsEnum => expression.ValueType == JsonValueKind.Number,
-            _ => JsonProgramConvertor.ArgumentOptions.GetTypeInfo(type).Kind switch
-            {
-                JsonTypeInfoKind.Object or JsonTypeInfoKind.Dictionary => expression is ObjectExpr,
-                JsonTypeInfoKind.Enumerable => expression is ArrayExpr,
-                _ => true
-            }
-        };
-        if (!compatible)
-        {
-            throw new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Expected {type.Name} at {path}.");
-        }
-        if (expression is ObjectExpr obj && !type.IsFreeFormJson())
-        {
-            var contract = JsonProgramConvertor.ArgumentOptions.GetTypeInfo(type);
-            if (contract.PolymorphismOptions is { } options &&
-                obj.Value.TryGetValue(options.TypeDiscriminatorPropertyName, out var tag) && tag is ValueExpr)
-            {
-                contract = ResolveContract(type, obj, path);
-            }
-            foreach (var property in contract.Properties)
-            {
-                if (property.IsRequired && !obj.Value.ContainsKey(property.Name))
-                {
-                    throw new ProgramException(ProgramException.ErrorCode.TypeMismatch,
-                        $"Missing required member {path}.{property.Name}.");
-                }
-            }
-        }
-        if (expression is ValueExpr value && type.IsNumber() && !type.IsEnum)
-        {
-            try
-            {
-                value.Value.Deserialize(type);
-            }
-            catch (JsonException error)
-            {
-                throw new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Expected {type.Name} at {path}.", error);
-            }
-        }
     }
 
     private static bool ContainsNull(Expression expression) => expression switch
@@ -115,97 +46,170 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
         _ => false
     };
 
-    private void Check(Expression expression, TypeUse target, string path, bool insideObject)
+    private void Check(Expression expression, TypeUse target, string path, bool insideObject,
+        JsonNumberHandling? numberHandling = null)
     {
-        if (expression is ValueExpr && insideObject && target.IsNullable)
+        if (expression is FunctionCall or ResultReference)
         {
             return;
         }
-        if (expression is ArrayExpr array)
+        if (expression is ValueExpr { ValueType: JsonValueKind.Null })
         {
-            TypeUse item;
-            if (target.Type.IsFreeFormJson())
-            {
-                if (target.Type == typeof(JsonObject) || target.Type == typeof(JsonValue))
-                {
-                    throw InvalidNull(path);
-                }
-                if (insideObject)
-                {
-                    return;
-                }
-                // Raw arrays keep the argument restriction until an object is entered.
-                item = new TypeUse(typeof(object));
-            }
-            else if (target.Type.IsArrayLike(out Type element))
-            {
-                item = target.Element(element);
-            }
-            else
+            if (!insideObject || !target.IsNullable)
             {
                 throw InvalidNull(path);
             }
-            for (int i = 0; i < array.Value.Length; i++)
+            return;
+        }
+
+        Type type = target.Type;
+        if (type.IsFreeFormJson())
+        {
+            if ((type == typeof(JsonObject) && expression is not ObjectExpr) ||
+                (type == typeof(JsonArray) && expression is not ArrayExpr) ||
+                (type == typeof(JsonValue) && expression is not ValueExpr))
             {
-                if (ContainsNull(array.Value[i]))
-                {
-                    Check(array.Value[i], item, $"{path}[{i}]", insideObject);
-                }
+                throw Mismatch(type, path);
+            }
+            // Raw arrays keep the argument restriction until an object is entered.
+            if (!insideObject && expression is ArrayExpr raw)
+            {
+                CheckItems(raw, new TypeUse(typeof(object)), path, insideObject: false, null);
             }
             return;
         }
-        if (expression is ObjectExpr obj)
+
+        var contract = Api.ArgumentOptions.GetTypeInfo(type);
+        if (contract.Kind == JsonTypeInfoKind.None && type != typeof(byte[]))
         {
-            // The enclosing member controls null replacement. Raw JSON keys
-            // have no CLR member contracts; nested calls are visited separately.
-            if (target.Type.IsFreeFormJson() && target.Type != typeof(JsonArray) && target.Type != typeof(JsonValue))
+            // A custom converter can consume an entirely different wire shape.
+            // Only inspect known scalar formats here, never run application reads.
+            if (contract.Converter.GetType().Assembly == typeof(JsonSerializer).Assembly &&
+                (type.IsNumber() || type.IsEnum || type.IsString() || type.IsBoolean() ||
+                 type.IsDateTime() || type == typeof(Guid) || type == typeof(char)))
             {
-                return;
+                CheckScalar(expression, type, path, numberHandling);
             }
-            TypeUse? mapValue = target.Type.IsDictionary(out _, out Type valueType) ? target.Element(valueType) : null;
-            var contract = mapValue is null ? ResolveContract(target.Type, obj, path) : null;
+            return;
+        }
+        if (type == typeof(byte[]) && expression.ValueType == JsonValueKind.String)
+        {
+            CheckScalar(expression, type, path, null);
+            return;
+        }
+        if (expression is ArrayExpr array && type.IsArrayLike(out Type element))
+        {
+            CheckItems(array, target.Element(element), path, insideObject, numberHandling ?? contract.NumberHandling);
+            return;
+        }
+        if (expression is not ObjectExpr obj)
+        {
+            throw Mismatch(type, path);
+        }
+        if (type.IsDictionary(out _, out Type valueType))
+        {
+            var item = target.Element(valueType);
             foreach (var pair in obj.Value)
             {
-                Expression value = pair.Value;
-                if (!ContainsNull(value))
-                {
-                    continue;
-                }
-                string memberPath = $"{path}.{pair.Key}";
-                if (mapValue is TypeUse item)
-                {
-                    Check(value, item, memberPath, insideObject: true);
-                    continue;
-                }
-                var property = contract.Properties.FirstOrDefault(p => p.Name == pair.Key);
-                if (property?.AttributeProvider is not MemberInfo member ||
-                    !TypescriptExporter.IsInput(property, contract, allowPopulate: value is not ValueExpr))
+                Check(pair.Value, item, $"{path}.{pair.Key}", insideObject: true,
+                    item.Type.IsNumber() ? numberHandling ?? contract.NumberHandling : null);
+            }
+            return;
+        }
+        if (contract.Kind != JsonTypeInfoKind.Object)
+        {
+            throw Mismatch(type, path);
+        }
+        CheckMembers(obj, ResolveContract(contract, obj, path), path);
+    }
+
+    private void CheckItems(ArrayExpr array, TypeUse item, string path, bool insideObject, JsonNumberHandling? handling)
+    {
+        for (int i = 0; i < array.Value.Length; i++)
+        {
+            Check(array.Value[i], item, $"{path}[{i}]", insideObject, item.Type.IsNumber() ? handling : null);
+        }
+    }
+
+    private void CheckMembers(ObjectExpr obj, JsonTypeInfo contract, string path)
+    {
+        foreach (var property in contract.Properties)
+        {
+            if (property.IsRequired && !obj.Value.ContainsKey(property.Name))
+            {
+                throw new ProgramException(ProgramException.ErrorCode.TypeMismatch,
+                    $"Missing required member {path}.{property.Name}.");
+            }
+        }
+        foreach (var pair in obj.Value)
+        {
+            string memberPath = $"{path}.{pair.Key}";
+            var property = contract.Properties.FirstOrDefault(p => p.Name == pair.Key);
+            if (property?.AttributeProvider is not MemberInfo member ||
+                !TypescriptExporter.IsInput(property, contract, allowPopulate: pair.Value is not ValueExpr))
+            {
+                if (ContainsNull(pair.Value))
                 {
                     throw InvalidNull(memberPath);
                 }
-                var input = _types.Member(member, property.PropertyType, property);
-                if (value is ValueExpr)
-                {
-                    if (!input.AllowsNull(member))
-                    {
-                        throw InvalidNull(memberPath);
-                    }
-                    continue;
-                }
-                Check(value, input, memberPath, insideObject: true);
+                continue;
             }
-            return;
+            var input = _types.Member(member, property.PropertyType, property);
+            if (pair.Value is ValueExpr { ValueType: JsonValueKind.Null })
+            {
+                if (!input.AllowsNull(member))
+                {
+                    throw InvalidNull(memberPath);
+                }
+            }
+            else if (property.CustomConverter is null)
+            {
+                Check(pair.Value, input, memberPath, insideObject: true, property.NumberHandling ?? contract.NumberHandling);
+            }
         }
-        throw InvalidNull(path);
     }
 
-    private static JsonTypeInfo ResolveContract(Type type, ObjectExpr obj, string path)
+    private static void CheckScalar(Expression expression, Type type, string path, JsonNumberHandling? handling)
     {
-        var contract = JsonProgramConvertor.ArgumentOptions.GetTypeInfo(type);
+        if (expression is not ValueExpr value)
+        {
+            throw Mismatch(type, path);
+        }
+        var options = Api.ArgumentOptions;
+        if (handling is JsonNumberHandling numeric && type.IsNumber() && !type.IsEnum)
+        {
+            options = new JsonSerializerOptions(options) { NumberHandling = numeric };
+        }
+        try
+        {
+            value.Value.Deserialize(type, options);
+        }
+        catch (JsonException error)
+        {
+            throw Mismatch(type, path, error);
+        }
+    }
+
+    private static JsonTypeInfo ResolveContract(JsonTypeInfo contract, ObjectExpr obj, string path)
+    {
         var options = contract.PolymorphismOptions;
-        if (options is null || !obj.Value.TryGetValue(options.TypeDiscriminatorPropertyName, out var discriminator))
+        if (options is null)
         {
             return contract;
+        }
+        if (!obj.Value.TryGetValue(options.TypeDiscriminatorPropertyName, out var discriminator))
+        {
+            if (contract.Type.IsAbstract)
+            {
+                throw new ProgramException(ProgramException.ErrorCode.TypeMismatch,
+                    $"Missing type discriminator at {path}.{options.TypeDiscriminatorPropertyName}.");
+            }
+            return contract;
+        }
+        if (!contract.Options.AllowOutOfOrderMetadataProperties && obj.Value.Keys.First() != options.TypeDiscriminatorPropertyName)
+        {
+            throw new ProgramException(ProgramException.ErrorCode.TypeMismatch,
+                $"Type discriminator {path}.{options.TypeDiscriminatorPropertyName} must be first.");
         }
 
         // Match only literal discriminator values registered with System.Text.Json.
@@ -224,7 +228,7 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
                     return contract.Options.GetTypeInfo(derived.DerivedType);
                 }
             }
-            if (options.IgnoreUnrecognizedTypeDiscriminators)
+            if (options.IgnoreUnrecognizedTypeDiscriminators && !contract.Type.IsAbstract)
             {
                 return contract;
             }
@@ -235,4 +239,7 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
 
     private static ProgramException InvalidNull(string path) =>
         new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Null is not allowed at {path}.");
+
+    private static ProgramException Mismatch(Type type, string path, JsonException? error = null) =>
+        new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Expected {type.Name} at {path}.", error);
 }

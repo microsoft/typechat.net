@@ -42,6 +42,9 @@ public class Api
     /// </summary>
     public ApiTypeInfo TypeInfo => _typeInfo;
 
+    /// <summary>Read-only JSON binding options shared by interpreted and compiled program calls.</summary>
+    public static JsonSerializerOptions ArgumentOptions => JsonProgramConvertor.ArgumentOptions;
+
     /// <summary>
     /// The object that implements the Api
     /// </summary>
@@ -127,19 +130,19 @@ public class Api
 
     private dynamic ConvertObject(dynamic arg, Type expectedType)
     {
-        Type argType = arg.GetType();
-        if (argType == expectedType)
-        {
-            return arg;
-        }
         if (arg is JsonNode node)
         {
-            if (expectedType.IsJsonDom() && expectedType.IsAssignableFrom(argType))
+            if (expectedType.IsJsonDom() && expectedType.IsInstanceOfType(node))
             {
                 return node;
             }
-            return JsonSerializer.Deserialize(node, expectedType, JsonProgramConvertor.ArgumentOptions);
+            return JsonSerializer.Deserialize(node, expectedType, ArgumentOptions);
         }
+        if (expectedType.IsInstanceOfType((object)arg))
+        {
+            return arg;
+        }
+        Type argType = arg.GetType();
         if (expectedType.IsArray != argType.IsArray)
         {
             // Won't try to convert arrays to scalars and vice versa. Let Reflection throw an error
@@ -151,13 +154,7 @@ public class Api
             return Convert.ChangeType(arg, expectedType);
         }
 
-        expectedType = expectedType.GetElementType();
-        if (argType.GetElementType() == expectedType)
-        {
-            // No conversion needed
-            return arg;
-        }
-        return ConvertArray(arg as Array, expectedType);
+        return ConvertArray(arg as Array, expectedType.GetElementType());
     }
 
     private Array ConvertArray(Array array, Type expectedType)

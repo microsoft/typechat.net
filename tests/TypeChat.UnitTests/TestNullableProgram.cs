@@ -64,7 +64,17 @@ public class ProgramOrder
     public List<string?> Unbound { get; } = [];
     public ProgramEntry Previous { get; set; }
     public ProgramEntry Current { get; set; }
+    public Dictionary<string, ProgramEntry> Entries { get; set; }
+    public Dictionary<string, byte[]> Files { get; set; }
+    [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+    public int Amount { get; set; }
+    [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+    public List<int> Quantities { get; set; }
+    [JsonConverter(typeof(TestNullableProgram.CodeConverter))]
+    public int Code { get; set; }
 }
+
+public enum ProgramColor : byte { Red, Blue }
 
 public interface IEntryProgram
 {
@@ -83,6 +93,8 @@ public interface IEntryProgram
     int[] Numbers(int[] values);
     int?[] OptionalNumbers(int?[] values);
     byte[] Bytes(byte[] values);
+    List<byte[]> Batches(List<byte[]> values);
+    ProgramColor[] Pick(ProgramColor[] colors);
     List<ProgramEntry> Collect(List<ProgramEntry> entries);
     IEnumerable<CustomItem> Details(IEnumerable<CustomItem> items);
 }
@@ -139,6 +151,8 @@ public class TestNullableProgram
         public int[] Numbers(int[] values) => Echo(values);
         public int?[] OptionalNumbers(int?[] values) => Echo(values);
         public byte[] Bytes(byte[] values) => Echo(values);
+        public List<byte[]> Batches(List<byte[]> values) => Echo(values);
+        public ProgramColor[] Pick(ProgramColor[] colors) => Echo(colors);
         public List<ProgramEntry> Collect(List<ProgramEntry> entries) => Echo(entries);
         public IEnumerable<CustomItem> Details(IEnumerable<CustomItem> items) => Echo(items);
 
@@ -196,19 +210,47 @@ public class TestNullableProgram
         CheckEntry((ProgramEntry)result.Value.Run(new EntryProgram()));
     }
 
-    private static async Task CheckExecution<T>(string source, Action<T> check)
+    private static Task CheckExecution<T>(string source, Action<T> check) =>
+        CheckExecution(source, new Api<IEntryProgram>(new EntryProgram()), check);
+
+    private static async Task CheckExecution<TApi, T>(string source, Api<TApi> api, Action<T> check)
     {
         using var program = Json.Parse<Program>(source);
-        var api = new Api<IEntryProgram>(new EntryProgram());
+        var calls = new FunctionCallValidator<TApi>(api).ValidateProgram(program);
+        Assert.True(calls.Success, calls.Message);
         check((T)program.Run(api));
         check((T)await program.RunAsync(api));
-        var validation = new ProgramValidator<IEntryProgram>(api).ValidateProgram(program);
+        var validation = new ProgramValidator<TApi>(api).ValidateProgram(program);
         Assert.True(validation.Success, validation.Message);
         check((T)program.Run(api));
         var compiled = CSharpProgramCompiler.Compile(program, api.Type);
         Assert.True(compiled.Success, compiled.Message);
         check((T)compiled.Value.Run(api.Implementation));
     }
+
+    public interface IItem { }
+    public class ItemBase { }
+    public sealed class Item : ItemBase, IItem { }
+    public interface IAssignableApi
+    {
+        Item Make();
+        bool Match(ItemBase first, IItem second, ItemBase[] items);
+    }
+
+    private sealed class AssignableApi : IAssignableApi
+    {
+        public Item Make() => new();
+        public bool Match(ItemBase first, IItem second, ItemBase[] items) =>
+            ReferenceEquals(first, items[0]) && second is Item && items[1] is Item;
+    }
+
+    [Fact]
+    public Task AssignableResultsKeepTheirIdentityInBaseAndInterfaceArguments() =>
+        CheckExecution<IAssignableApi, bool>("""
+            {"@steps":[{"@func":"Make"},{"@func":"Match","@args":[
+                {"@ref":0},{"@func":"Make"},[{"@ref":0},{"@func":"Make"}]
+            ]}]}
+            """, new Api<IAssignableApi>(new AssignableApi()), value => Assert.True(value));
 
     [Fact]
     public Task ArrayArgumentsValidateMembersOfEachObject() =>
@@ -318,6 +360,67 @@ public class TestNullableProgram
     }
 
     [Fact]
+    public Task EnumArraysBindThroughTheDeclaredSerializer() =>
+        CheckExecution<ProgramColor[]>("""{"@steps":[{"@func":"Pick","@args":[[1,0]]}]}""",
+            colors => Assert.Equal([ProgramColor.Blue, ProgramColor.Red], colors));
+
+    [Fact]
+    public async Task ByteArraysBindInsideCollectionsAndObjects()
+    {
+        Assert.True(Api.ArgumentOptions.IsReadOnly);
+        byte[] bytes = [0, 255];
+        Assert.Equal("[0,255]", JsonSerializer.Serialize(bytes, Api.ArgumentOptions));
+        Assert.Equal("\"AP8=\"", JsonSerializer.Serialize(bytes));
+        await CheckExecution<List<byte[]>>("""
+            {"@steps":[{"@func":"Batches","@args":[[[0,255],[],"AP8="]]}]}
+            """, batches =>
+        {
+            Assert.Equal(new byte[] { 0, 255 }, batches[0]);
+            Assert.Empty(batches[1]);
+            Assert.Equal(batches[0], batches[2]);
+        });
+        await CheckExecution<ProgramOrder>("""
+            {"@steps":[{"@func":"Order","@args":[{"Files":{"first":[0,255],"second":"AP8="}}]}]}
+            """, order =>
+        {
+            Assert.Equal(new byte[] { 0, 255 }, order.Files["first"]);
+            Assert.Equal(order.Files["first"], order.Files["second"]);
+        });
+    }
+
+    public sealed class CodeConverter : JsonConverter<int>
+    {
+        public static int Reads { get; set; }
+
+        public override int Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            Reads++;
+            return reader.GetString() == "ready" ? 7 : throw new JsonException();
+        }
+
+        public override void Write(Utf8JsonWriter writer, int value, JsonSerializerOptions options) =>
+            writer.WriteStringValue("ready");
+    }
+
+    [Fact]
+    public async Task PreflightRespectsNumberHandlingAndDefersCustomReads()
+    {
+        CodeConverter.Reads = 0;
+        await CheckExecution<ProgramOrder>("""
+            {"@steps":[{"@func":"Order","@args":[{
+                "Amount":"5","Quantities":["1",2],"Code":"ready","Entries":{"one":{"Count":null}}
+            }]}]}
+            """, order =>
+        {
+            Assert.Equal(5, order.Amount);
+            Assert.Equal([1, 2], order.Quantities);
+            Assert.Equal(7, order.Code);
+            Assert.Null(order.Entries["one"].Count);
+        });
+        Assert.Equal(4, CodeConverter.Reads);
+    }
+
+    [Fact]
     public Task JsonBindingKeepsIntegerTokensBeyondDoublePrecision() =>
         CheckExecution<JsonElement>("""
             {"@steps":[{"@func":"Element","@args":[[9007199254740993,{"id":9007199254740993}]]}]}
@@ -351,6 +454,22 @@ public class TestNullableProgram
     [InlineData("Collect", """["not an entry"]""")]
     [InlineData("Collect", """{"Count":1}""")]
     [InlineData("Collect", "[{}]")]
+    [InlineData("Order", """{"Previous":{}}""")]
+    [InlineData("Order", """{"Entries":{"item":{}}}""")]
+    [InlineData("Order", """{"Entries":{"item":{"Count":1,"Labels":{"key":2}}}}""")]
+    [InlineData("Order", """{"Detail":{"Number":1,"kind":7}}""")]
+    [InlineData("Order", """{"Detail":{"Number":1}}""")]
+    [InlineData("Order", """{"Detail":{"kind":7,"Revision":"bad"}}""")]
+    [InlineData("Order", """{"Amount":"bad"}""")]
+    [InlineData("Order", """{"Quantities":["1","bad"]}""")]
+    [InlineData("Order", """{"Previous":{"Count":"1"}}""")]
+    [InlineData("Collect", """[{"Count":"bad"}]""")]
+    [InlineData("Collect", """[{"Count":null,"Scores":[null,"bad"]}]""")]
+    [InlineData("Pick", "[256]")]
+    [InlineData("Pick", """["Blue"]""")]
+    [InlineData("Batches", "[[0,256]]")]
+    [InlineData("Batches", """["bad!"]""")]
+    [InlineData("Order", """{"Files":{"first":[-1]}}""")]
     [InlineData("Numbers", "[1.5]")]
     [InlineData("OptionalNumbers", "[null]")]
     public async Task WrongLiteralShapesFailBeforeEarlierCallsRun(string method, string argument)

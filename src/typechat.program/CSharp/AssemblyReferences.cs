@@ -15,6 +15,7 @@ public class AssemblyReferences : HashSet<string>
     public void AddStandard()
     {
         Add(
+            typeof(Api),
             typeof(object),
             typeof(JsonSerializer),
             typeof(System.Runtime.CompilerServices.DynamicAttribute)

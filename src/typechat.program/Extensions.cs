@@ -24,7 +24,7 @@ internal static class Extensions
         {
             return false;
         }
-        if ((type.GetNullableValueType() ?? type).IsJsonDom())
+        if ((type.GetNullableValueType() ?? type).IsJsonDom() || type == typeof(byte[]))
         {
             return true;
         }
@@ -36,9 +36,8 @@ internal static class Extensions
         {
             type = type.GetElementType();
         }
-        // byte[] has a special base64 contract, not a JSON array contract.
         return type.IsJsonDom() || type.IsArrayLike(out _) || type.IsNullableValueType() ||
-            (type.IsNumber() && type != typeof(double) && type != typeof(byte) && !type.IsEnum);
+            type.IsEnum || (type.IsNumber() && type != typeof(double));
     }
 
     /// <summary>

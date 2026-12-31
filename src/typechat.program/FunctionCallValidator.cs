@@ -9,6 +9,7 @@ namespace Microsoft.TypeChat;
 public class FunctionCallValidator<TApi> : ProgramVisitor, IProgramValidator
 {
     private readonly Api<TApi> _api;
+    private readonly List<Type> _results = new();
 
     public FunctionCallValidator(Api<TApi> api)
         : base()
@@ -37,6 +38,24 @@ public class FunctionCallValidator<TApi> : ProgramVisitor, IProgramValidator
         {
             return Result<Program>.Error(program, ex.Message);
         }
+    }
+
+    protected override void VisitSteps(Steps steps)
+    {
+        _results.Clear();
+        base.VisitSteps(steps);
+    }
+
+    protected override void VisitStep(FunctionCall function, int stepNumber)
+    {
+        base.VisitStep(function, stepNumber);
+        _results.Add(ResultType(function));
+    }
+
+    private Type ResultType(FunctionCall call)
+    {
+        Type type = _api.TypeInfo[call.Name].Method.ReturnType;
+        return type.IsTask() ? type.GetGenericType() ?? typeof(void) : type;
     }
 
     protected override void VisitFunction(FunctionCall functionCall)
@@ -70,9 +89,19 @@ public class FunctionCallValidator<TApi> : ProgramVisitor, IProgramValidator
         for (int i = 0; i < args.Length; ++i)
         {
             var parameter = methodInfo.Params[i];
-            if (!parameter.IsMatchingType(args[i]))
+            if (args[i] is ResultReference reference && reference.Ref >= _results.Count)
             {
-                ProgramException.ThrowTypeMismatch(call, parameter, args[i].Type);
+                ProgramException.ThrowInvalidResultRef(reference.Ref, _results.Count);
+            }
+            Type? result = args[i] switch
+            {
+                ResultReference previous => _results[previous.Ref],
+                FunctionCall nested => ResultType(nested),
+                _ => null
+            };
+            if (result is not null ? !parameter.ParameterType.IsAssignableFrom(result) : !parameter.IsMatchingType(args[i]))
+            {
+                ProgramException.ThrowTypeMismatch(call, parameter, result ?? args[i].Type);
             }
         }
     }

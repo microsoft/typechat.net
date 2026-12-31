@@ -16,7 +16,7 @@ namespace Microsoft.TypeChat.CSharp;
 public class CSharpProgramTranspiler
 {
     private const string DefaultClassName = "Program";
-    private const string ArgumentOptions = "new JsonSerializerOptions { IncludeFields = true }";
+    private static readonly string ArgumentOptions = $"{CSharpLang.TypeName(typeof(Api))}.{nameof(Api.ArgumentOptions)}";
     private static readonly string[] s_standardNamespaces = new[] { "System", "System.Text", "System.Text.Json", "System.Text.Json.Nodes" };
 
     private readonly Type _apiType;
