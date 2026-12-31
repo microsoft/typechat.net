@@ -64,14 +64,25 @@ becomes `Count: number | null`, while an ordinary nullable integer becomes
 `Count?: number | null`. In contrast, DataAnnotations `[Required]` excludes
 `null` on the annotated member. Constructor-bound inputs use the concrete
 constructor's annotations, including for objects passed to program APIs in
-arrays. Results use getter annotations and include computed members. Discovering
-a subclass does not make it an argument.
+arrays. Results use the read annotations on method returns and getters and
+include computed members. A result member omitted by `WhenWritingDefault` or
+`WhenWritingNull` is optional, not an instruction to write `null`. These
+conditions do not change which inputs are required.
 
 When a type is used in both directions, the API schema shares one declaration
-if the shapes match. Otherwise it gives the input a separate name. For example,
+if the shapes match. Otherwise it gives each shape its own name. For example,
 `Save(order: OrderInput): Order` lets `Order` expose a calculated `Total`
 without asking the model to supply it. The same distinction applies inside
-collections and nested objects. The .NET method signature does not change.
+collections and nested objects. Discovering a subclass does not make it an
+argument. When appending multiple APIs to one `TypescriptExporter`, earlier
+names stay valid: if `Order` already names the input, the result can be named
+`OrderResult`. Call `Clear()` before starting a new schema with the same exporter.
+
+Registered polymorphic bases use a TypeScript union with the discriminator
+from each declared `System.Text.Json` contract. For example, a subtype
+registered as the integer `7` under `kind` uses `{ kind: 7; } & NumberedItem`,
+not `{ $type: "NumberedItem"; }`. Emit the discriminator first. A concrete
+base can also accept its own untagged values.
 
 The .NET 8 schema target combines nullable reference annotations on collection
 bases and interfaces with the supplied type arguments. Annotations declared
@@ -264,17 +275,21 @@ Typed object arguments distinguish an omitted member from an explicit `null`.
 For example, omitting `Memo` keeps its initializer, while `{"Memo":null}` clears
 a nullable `Memo`. When a nested function call or `@ref` supplies a member or
 collection element, the program preserves public fields and uses the API's
-declared polymorphic result type to write the JSON discriminator.
+declared polymorphic result type to write the JSON discriminator. Each embedded
+reference gets its own copy of a JSON node, including in untyped callbacks.
 
-The compiler and interpreter check null literals before calling the API, including
-in objects passed in arrays. For polymorphic inputs, the literal discriminator
-selects a subtype registered with `System.Text.Json`. Collection elements and
-dictionary values follow their own nullability. A getter-only collection configured
-with `JsonObjectCreationHandling.Populate` can accept nullable elements without
-allowing the collection itself to be replaced with `null`.
-Non-nullable and `[Required]` members reject null. Standalone null arguments,
-bare null elements in array arguments and null literals in untyped interpreter
-callbacks remain unsupported.
+Program calls require every argument position. The generated signature for
+`Save(Entry?[] entries)` asks for `Entry[]`, not `(Entry | null)[]`: a bare
+`[null]` is invalid, but `[{"Memo":null}]` is valid if `Memo` is nullable.
+This restriction does not apply to results or collections inside object members.
+
+The compiler and interpreter check null literals before calling the API.
+Non-nullable and `[Required]` members reject null. Inside an `object` or
+`JsonElement` payload, nested JSON values can be null without making the
+payload itself nullable. A getter-only collection configured with
+`JsonObjectCreationHandling.Populate` can accept nullable elements without
+allowing the collection to be replaced with `null`. Standalone null arguments
+and null literals in untyped interpreter callbacks remain unsupported.
 
 The experimental [`CSharpProgramCompiler`](./src/typechat.program/CSharp/CSharpProgramCompiler.cs)
 backend is separate from the default expression-tree compiler. It encodes JSON string
