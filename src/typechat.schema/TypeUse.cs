@@ -53,6 +53,9 @@ internal readonly struct TypeUse
 
     public bool AllowsNull(MemberInfo member) => IsNullable && !member.IsDefined(typeof(RequiredAttribute));
 
+    // A non-nullable JsonElement can itself serialize as the JSON null token.
+    public bool AllowsJsonNull(bool result) => IsNullable || (result && Type == typeof(JsonElement));
+
     public TypeUse(Type type)
     {
         Type = type.GetNullableValueType() ?? type;

@@ -197,6 +197,56 @@ public class TestSchema : TypeChatTest
         Assert.Contains("RoundTrip(input: string[][]): ((string | null)[] | null)[];", schema);
     }
 
+    public class RequiredValue
+    {
+        [Required] public string? Name { get; set; }
+    }
+
+    public class ElementValues
+    {
+        public JsonElement Data { get; set; }
+        public JsonElement[] Items { get; set; }
+        public Dictionary<string, JsonElement> Map { get; set; }
+    }
+
+    public interface IResultApi
+    {
+        RequiredValue Save(RequiredValue entry);
+        JsonElement Get();
+        Task<JsonElement> GetAsync();
+        ElementValues RoundTrip(ElementValues values);
+        JsonElement[] List();
+    }
+
+    [Fact]
+    public void RequiredAnnotationsConstrainOnlyInputs()
+    {
+        Assert.Equal(JsonValueKind.Null, JsonSerializer.SerializeToElement(new RequiredValue()).GetProperty("Name").ValueKind);
+        var schema = TypescriptExporter.GenerateAPI(typeof(IResultApi)).Schema.Text;
+        Assert.Contains("Save(entry: RequiredValueInput): RequiredValue;", schema);
+        Assert.Matches(@"interface RequiredValueInput\s*\{[^}]*Name: string;", schema);
+        Assert.Matches(@"interface RequiredValue\s*\{\s*Name\?: string \| null;", schema);
+    }
+
+    [Fact]
+    public void JsonElementResultsIncludeJsonNullWithoutRelaxingInputs()
+    {
+        var jsonNull = JsonSerializer.SerializeToElement<object?>(null);
+        var values = new ElementValues { Data = jsonNull, Items = [jsonNull], Map = new() { ["a"] = jsonNull } };
+        var wire = JsonSerializer.SerializeToElement(values);
+        Assert.Equal(JsonValueKind.Null, wire.GetProperty("Data").ValueKind);
+        Assert.Equal(JsonValueKind.Null, wire.GetProperty("Items")[0].ValueKind);
+        Assert.Equal(JsonValueKind.Null, wire.GetProperty("Map").GetProperty("a").ValueKind);
+
+        string schema = TypescriptExporter.GenerateAPI(typeof(IResultApi)).Schema.Text;
+        Assert.Contains("Get(): JsonElement | null;", schema);
+        Assert.Contains("GetAsync(): JsonElement | null;", schema);
+        Assert.Contains("List(): (JsonElement | null)[];", schema);
+        Assert.Contains("RoundTrip(values: ElementValuesInput): ElementValues;", schema);
+        Assert.Matches(@"interface ElementValuesInput\s*\{[^}]*Data: JsonElement;[^}]*Items: JsonElement\[\];[^}]*Map: Record<string, JsonElement>;", schema);
+        Assert.Matches(@"interface ElementValues\s*\{[^}]*Data: JsonElement \| null;[^}]*Items: \(JsonElement \| null\)\[\];[^}]*Map: Record<string, JsonElement \| null>;", schema);
+    }
+
     public interface IAnnotatedApi
     {
         [return: MaybeNull] string Find();
@@ -274,8 +324,8 @@ public class TestSchema : TypeChatTest
     public void ArrayArgumentsExcludeBareNullsWithoutChangingMembersOrResults()
     {
         string schema = TypescriptExporter.GenerateAPI(typeof(IEntryProgram)).Schema.Text;
-        Assert.Contains("Save(entries: ProgramEntry[]): (ProgramEntry | null)[];", schema);
-        Assert.Contains("SaveRows(rows: ProgramEntry[][]): (ProgramEntry | null)[][];", schema);
+        Assert.Contains("Save(entries: ProgramEntryInput[]): (ProgramEntry | null)[];", schema);
+        Assert.Contains("SaveRows(rows: ProgramEntryInput[][]): (ProgramEntry | null)[][];", schema);
         Assert.Contains("Scores: (number | null)[];", schema);
         Assert.Contains("Labels: Record<string, string | null>;", schema);
         Assert.Contains("Payload: JsonElement;", schema);
@@ -338,6 +388,48 @@ public class TestSchema : TypeChatTest
         Assert.Matches(@"interface Circle\s*\{[^}]*Id: string;", schema);
     }
 
+    [JsonDerivedType(typeof(Middle), "middle")]
+    public abstract class Root
+    {
+        public int Id { get; set; }
+    }
+
+    [JsonDerivedType(typeof(Leaf), "leaf")]
+    public class Middle : Root
+    {
+        public int Count { get; set; }
+        public int Total => Count * 2;
+    }
+
+    public class Leaf : Middle
+    {
+        public string Text { get; set; }
+    }
+
+    public interface IHierarchyApi
+    {
+        Root Save(Root item);
+        Middle Update(Middle item);
+    }
+
+    [Fact]
+    public void OuterVariantUsesConcreteMembersNotTheInnerDiscriminator()
+    {
+        var middle = new Middle { Id = 1, Count = 2 };
+        var wire = JsonSerializer.SerializeToElement<Root>(middle);
+        Assert.Equal("middle", wire.GetProperty("$type").GetString());
+        Assert.Equal(4, wire.GetProperty("Total").GetInt32());
+        Assert.False(JsonSerializer.SerializeToElement(middle).TryGetProperty("$type", out _));
+        Assert.Equal("leaf", JsonSerializer.SerializeToElement<Middle>(new Leaf()).GetProperty("$type").GetString());
+
+        string schema = TypescriptExporter.GenerateAPI(typeof(IHierarchyApi)).Schema.Text;
+        Assert.Matches(@"type RootInput =\s*\| \{\s*\$type: ""middle"";[^}]*Count: number;[^}]*Id: number;", schema);
+        Assert.DoesNotMatch(@"type RootInput =[^}]*Total:", schema);
+        Assert.Matches(@"type Root =\s*\| \{\s*\$type: ""middle"";[^}]*Total: number;", schema);
+        Assert.Contains("""{ $type: "leaf"; } & Leaf""", schema);
+        Assert.DoesNotContain("""{ $type: "middle"; } & Middle""", schema);
+    }
+
     public record Line(int Quantity)
     {
         public int Total => Quantity * 2;
@@ -375,7 +467,7 @@ public class TestSchema : TypeChatTest
         Assert.Matches(@"interface ProgramOrderInput\s*\{[^}]*Names\?: \(string \| null\)\[\];", schema);
         Assert.DoesNotMatch(@"interface ProgramOrderInput\s*\{[^}]*Unbound", schema);
         Assert.Matches(@"interface ProgramOrder\s*\{[^}]*Unbound: \(string \| null\)\[\];", schema);
-        Assert.Contains("Read(entry: ProgramEntry): ProgramEntry;", schema);
+        Assert.Contains("Read(entry: ProgramEntryInput): ProgramEntry;", schema);
     }
 
     public class Item

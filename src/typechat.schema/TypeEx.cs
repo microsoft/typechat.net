@@ -119,7 +119,7 @@ public static class TypeEx
         return false;
     }
 
-    internal static bool IsRequired(this MemberInfo property)
+    internal static bool IsRequired(this MemberInfo property, bool result = false)
     {
 #if NET7_0_OR_GREATER
         if (property.IsDefined(typeof(JsonRequiredAttribute)) ||
@@ -128,8 +128,7 @@ public static class TypeEx
             return true;
         }
 #endif
-        var attrib = property.GetCustomAttribute(typeof(RequiredAttribute));
-        return attrib is not null;
+        return !result && property.IsDefined(typeof(RequiredAttribute));
     }
 
     internal static bool IsNullableValueType(this Type type)

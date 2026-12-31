@@ -4,6 +4,50 @@ namespace Microsoft.TypeChat.Tests;
 
 public class TestVocab : TypeChatTest
 {
+    public class Choice
+    {
+        [JsonVocab("red | blue", Name = "Colors")]
+        public string Color { get; set; }
+
+        [JsonVocab("small | large", Name = "Sizes", Inline = false)]
+        public string Size { get; set; }
+
+        public string Description => $"{Color} {Size}";
+    }
+
+    public interface IChoiceApi
+    {
+        Choice Save(Choice value);
+    }
+
+    [Fact]
+    public void SplitApiDeclarationsShareEnforcedVocabularies()
+    {
+        var schema = TypescriptExporter.GenerateAPI(typeof(IChoiceApi));
+        Assert.Contains("Save(value: ChoiceInput): Choice;", schema.Schema.Text);
+        Assert.Single(schema.Schema.Text.Lines(), line => line.StartsWith("type Sizes =", StringComparison.Ordinal));
+        Assert.Equal(2, schema.Vocabs.Count());
+        Assert.True(schema.Vocabs.Get("Colors").Vocab.Contains("red"));
+        Assert.True(schema.Vocabs.Get("Sizes").Vocab.Contains("large"));
+
+        var validator = new TypeValidator<Choice>();
+        Assert.True(validator.Validate("""{"Color":"red","Size":"large"}""").Success);
+        Assert.False(validator.Validate("""{"Color":"red","Size":"unknown"}""").Success);
+    }
+
+    public class ConflictingChoices
+    {
+        [JsonVocab("red | blue", Name = "Colors")] public string First { get; set; }
+        [JsonVocab("green | blue", Name = "Colors")] public string Second { get; set; }
+    }
+
+    [Fact]
+    public void ConflictingVocabulariesAreNotSilentlyMerged()
+    {
+        var error = Assert.Throws<SchemaException>(() => TypescriptExporter.GenerateSchema(typeof(ConflictingChoices)));
+        Assert.Contains("Colors", error.Message);
+    }
+
     [Fact]
     public void TestVocabAttribute()
     {

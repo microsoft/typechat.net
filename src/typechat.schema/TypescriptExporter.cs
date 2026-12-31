@@ -73,7 +73,8 @@ public class TypescriptExporter : TypeExporter<Type>
     private readonly HashSet<Type> _nonExportTypes;
     private TypescriptVocabExporter? _vocabExporter;
     private TypeUseContext _types = new();
-    private VocabCollection _usedVocabs;
+    private VocabCollection? _usedVocabs;
+    private readonly VocabCollection _declaredVocabs = new();
     private readonly Dictionary<Type, ApiShape> _apiShapes = new();
     private readonly Dictionary<Type, string> _typeNames = new();
     private readonly HashSet<string> _reservedNames = new();
@@ -165,6 +166,8 @@ public class TypescriptExporter : TypeExporter<Type>
         base.Clear();
         _writer.Clear();
         _vocabExporter?.Clear();
+        _usedVocabs = null;
+        _declaredVocabs.Clear();
         _apiShapes.Clear();
         _typeNames.Clear();
         _reservedNames.Clear();
@@ -630,7 +633,7 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 argument = argument.Element(element);
                 result = result.Element(element);
-                if (argument.IsNullable != result.IsNullable)
+                if (argument.IsNullable != result.AllowsJsonNull(result: true))
                 {
                     return false;
                 }
@@ -755,7 +758,7 @@ public class TypescriptExporter : TypeExporter<Type>
         _writer.EndMethodDeclare(NullableDataType(_types.Parameter(methodInfo.ReturnParameter), result: true));
     }
 
-    private TypescriptExporter ExportComments(MemberInfo member, bool optional = false)
+    private TypescriptExporter ExportComments(MemberInfo member, bool optional = false, bool result = false)
     {
         if (IncludeComments)
         {
@@ -763,7 +766,7 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 _writer.SOL().Comment(comment);
             }
-            if (!optional && member.IsRequired())
+            if (!optional && member.IsRequired(result))
             {
                 _writer.SOL().Comment("Required");
             }
@@ -782,18 +785,21 @@ public class TypescriptExporter : TypeExporter<Type>
         MemberInfo member, Type type, JsonPropertyInfo? input, bool result)
     {
         var variable = _types.Member(member, type, input, read: result);
-        bool allowsNull = variable.AllowsNull(member);
         if (result)
         {
+            bool nullable = variable.AllowsJsonNull(result: true);
             switch (member.GetCustomAttribute<JsonIgnoreAttribute>()?.Condition)
             {
                 case JsonIgnoreCondition.WhenWritingDefault:
                 case JsonIgnoreCondition.WhenWritingNull:
-                    return (variable, true, false);
+                    return (variable, true, variable.Type == typeof(JsonElement));
                 case JsonIgnoreCondition.Never:
-                    return (variable, false, allowsNull);
+                    return (variable, false, nullable);
+                default:
+                    return (variable, variable.IsNullable && !member.IsRequired(result: true), nullable);
             }
         }
+        bool allowsNull = variable.AllowsNull(member);
         bool optional = allowsNull && !(input?.IsRequired ?? member.IsRequired());
         // Populate can add nullable elements, but cannot replace a getter with null.
         return (variable, optional, allowsNull && (input is null || CanAssign(input)));
@@ -802,7 +808,7 @@ public class TypescriptExporter : TypeExporter<Type>
     private void ExportVariable(MemberInfo member, Type type, JsonPropertyInfo? input, bool result)
     {
         var (variable, optional, nullable) = MemberShape(member, type, input, result);
-        ExportComments(member, optional);
+        ExportComments(member, optional, result);
         _writer.SOL().Name(PropertyKey(member.PropertyName()), optional).Colon().Space();
         if (!variable.Type.IsString() || !ExportJsonVocab(member))
         {
@@ -865,7 +871,11 @@ public class TypescriptExporter : TypeExporter<Type>
                 SchemaException.ThrowVocabNotFound(vocabAttr.Name);
             }
             _writer.Name(vocabType.Name);
-            _vocabExporter.AddPending(vocabType);
+            if (_declaredVocabs.Register(vocabType))
+            {
+                _vocabExporter ??= new TypescriptVocabExporter(_writer, new VocabCollection());
+                _vocabExporter.AddPending(vocabType);
+            }
         }
 
         if (!vocabAttr.HasPropertyName)
@@ -876,7 +886,7 @@ public class TypescriptExporter : TypeExporter<Type>
         if (vocabType is not null && vocabAttr.Enforce)
         {
             _usedVocabs ??= new VocabCollection();
-            _usedVocabs.Add(vocabType);
+            _usedVocabs.Register(vocabType);
         }
 
         return true;
@@ -924,21 +934,25 @@ public class TypescriptExporter : TypeExporter<Type>
         {
             // A concrete base accepts an untagged value even if it also registers itself.
             object? id = options.DerivedTypes.FirstOrDefault(d => d.DerivedType == type).TypeDiscriminator;
-            _writer.EOL().SOL().Or().Space().StartBlock().PushIndent();
-            _writer.SOL().Variable(key, id is null ? "never" : JsonSerializer.Serialize(id),
-                nullable: !result || id is null).EOL();
-            ExportMembers(type, GetMembers(type, result), result);
-            _writer.PopIndent().SOL().RBrace();
+            ExportConcreteVariant(type, key, id, result, optional: !result);
             hasVariant = true;
         }
         foreach (var variant in Variants(type, options, result))
         {
-            _writer.EOL().SOL().Or().Space();
-            if (variant.TypeDiscriminator is { } id)
+            if (Polymorphism(variant.DerivedType) is not null)
             {
-                _writer.LBrace().Space().Variable(key, JsonSerializer.Serialize(id)).Space().RBrace().Append(" & ");
+                // The outer contract selects the concrete type, not its own tagged union.
+                ExportConcreteVariant(variant.DerivedType, key, variant.TypeDiscriminator, result, optional: false);
             }
-            _writer.Name(DataType(new TypeUse(variant.DerivedType), result));
+            else
+            {
+                _writer.EOL().SOL().Or().Space();
+                if (variant.TypeDiscriminator is { } id)
+                {
+                    _writer.LBrace().Space().Variable(key, JsonSerializer.Serialize(id)).Space().RBrace().Append(" & ");
+                }
+                _writer.Name(DataType(new TypeUse(variant.DerivedType), result));
+            }
             hasVariant = true;
         }
         if (!hasVariant)
@@ -947,6 +961,15 @@ public class TypescriptExporter : TypeExporter<Type>
             _writer.Space().Append("never");
         }
         _writer.PopIndent().EOS();
+    }
+
+    private void ExportConcreteVariant(Type type, string key, object? id, bool result, bool optional)
+    {
+        _writer.EOL().SOL().Or().Space().StartBlock().PushIndent();
+        _writer.SOL().Variable(key, id is null ? "never" : JsonSerializer.Serialize(id),
+            nullable: optional || id is null).EOL();
+        ExportMembers(type, GetMembers(type, result), result);
+        _writer.PopIndent().SOL().RBrace();
     }
 
     protected virtual TypescriptExporter ExportDiscriminator(Type type)
@@ -971,7 +994,8 @@ public class TypescriptExporter : TypeExporter<Type>
         return this;
     }
 
-    private string NullableDataType(TypeUse use, bool result) => DataType(use, result) + (use.IsNullable ? " | null" : "");
+    private string NullableDataType(TypeUse use, bool result) =>
+        DataType(use, result) + (use.AllowsJsonNull(result) ? " | null" : "");
 
     private string DataType(TypeUse use, bool result, bool argument = false)
     {
@@ -991,7 +1015,7 @@ public class TypescriptExporter : TypeExporter<Type>
             TypeUse element = use.Element(elementType);
             string name = DataType(element, result, argument);
             // Bare nulls are unsupported until we enter an object or dictionary.
-            return (element.IsNullable && !argument ? $"({name} | null)" : name) + Typescript.Punctuation.Array;
+            return (element.AllowsJsonNull(result) && !argument ? $"({name} | null)" : name) + Typescript.Punctuation.Array;
         }
 
         string? typeName = null;
