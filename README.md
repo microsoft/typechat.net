@@ -62,10 +62,11 @@ Nullable inputs include `| null` in the generated type. The `?` on a property
 name means it may be omitted: `[JsonRequired] public int? Count { get; set; }`
 becomes `Count: number | null`, while an ordinary nullable integer becomes
 `Count?: number | null`. In contrast, DataAnnotations `[Required]` excludes
-`null` on the annotated member. Constructor-bound inputs use the concrete
+`null` on input only. Constructor-bound inputs use the concrete
 constructor's annotations, including for objects passed to program APIs in
 arrays. Results use the read annotations on method returns and getters and
-include computed members. A result member omitted by `WhenWritingDefault` or
+include computed members. A `JsonElement` result can represent JSON `null` even
+when the CLR type is not nullable. A result member omitted by `WhenWritingDefault` or
 `WhenWritingNull` is optional, not an instruction to write `null`. These
 conditions do not change which inputs are required.
 
@@ -77,12 +78,15 @@ collections and nested objects. Discovering a subclass does not make it an
 argument. When appending multiple APIs to one `TypescriptExporter`, earlier
 names stay valid: if `Order` already names the input, the result can be named
 `OrderResult`. Call `Clear()` before starting a new schema with the same exporter.
+Both declarations share the same enforced named vocabulary. Conflicting definitions
+of one vocabulary name are rejected.
 
 Registered polymorphic bases use a TypeScript union with the discriminator
 from each declared `System.Text.Json` contract. For example, a subtype
 registered as the integer `7` under `kind` uses `{ kind: 7; } & NumberedItem`,
 not `{ $type: "NumberedItem"; }`. Emit the discriminator first. A concrete
-base can also accept its own untagged values.
+base can also accept its own untagged values. If a variant has its own subtypes,
+the outer tag selects that variant's concrete members, not a second discriminator.
 
 The .NET 8 schema target combines nullable reference annotations on collection
 bases and interfaces with the supplied type arguments. Annotations declared
@@ -281,18 +285,23 @@ reference gets its own copy of a JSON node, including in untyped callbacks.
 Program calls require every argument position. The generated signature for
 `Save(Entry?[] entries)` asks for `Entry[]`, not `(Entry | null)[]`: a bare
 `[null]` is invalid, but `[{"Memo":null}]` is valid if `Memo` is nullable.
-This restriction does not apply to results or collections inside object members.
+The same rule applies to `IEnumerable<T>`, `List<T>` and free-form JSON arguments,
+including nested arrays. It does not apply to results or collections inside object
+members. The program binds supported collection literals to their declared type
+using `System.Text.Json` when the evaluated array cannot be passed directly.
 
 The compiler and interpreter check null literals before calling the API.
-Non-nullable and `[Required]` members reject null. Inside an `object` or
-`JsonElement` payload, nested JSON values can be null without making the
-payload itself nullable. A getter-only collection configured with
+Non-nullable and `[Required]` input members reject null. An `object`, `JsonElement`
+or `JsonNode` argument can contain `{"items":[null]}` but not `[[null]]`.
+`JsonObject` and `JsonArray` retain their object and array shapes.
+A getter-only collection configured with
 `JsonObjectCreationHandling.Populate` can accept nullable elements without
 allowing the collection to be replaced with `null`. Standalone null arguments
 and null literals in untyped interpreter callbacks remain unsupported.
 
 The experimental [`CSharpProgramCompiler`](./src/typechat.program/CSharp/CSharpProgramCompiler.cs)
-backend is separate from the default expression-tree compiler. It encodes JSON string
+backend is separate from the default expression-tree compiler. It uses qualified
+C# names for nested and constructed generic argument types. It encodes JSON string
 values and object keys as C# string literals, preserving quotes, backslashes, and control
 characters as data. Generated assemblies run in-process with the host's permissions;
 validation and compilation are not a sandbox or authorization to execute a plan.
