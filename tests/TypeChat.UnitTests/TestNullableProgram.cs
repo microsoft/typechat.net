@@ -52,6 +52,9 @@ public class ProgramOrder
 {
     public object Payload { get; set; }
     public JsonElement Data { get; set; }
+    public JsonNode Document { get; set; }
+    public JsonObject Properties { get; set; }
+    public JsonArray Rows { get; set; }
     [JsonPropertyName("items")] public ProgramItem[] Items { get; set; }
     public CustomItem Detail { get; set; }
     public AlternateItem Alternate { get; set; }
@@ -70,6 +73,18 @@ public interface IEntryProgram
     ProgramEntry?[][] SaveRows(ProgramEntry?[][] rows);
     CustomItem GetDetail();
     ProgramOrder Order(ProgramOrder order);
+    JsonObject Inspect(JsonObject value);
+    JsonNode Document(JsonNode value);
+    JsonArray Rows(JsonArray values);
+    object Untyped(object value);
+    JsonElement Element(JsonElement value);
+    JsonElement[] Elements(JsonElement[] values);
+    IEnumerable<object> Sequence(IEnumerable<object> values);
+    int[] Numbers(int[] values);
+    int?[] OptionalNumbers(int?[] values);
+    byte[] Bytes(byte[] values);
+    List<ProgramEntry> Collect(List<ProgramEntry> entries);
+    IEnumerable<CustomItem> Details(IEnumerable<CustomItem> items);
 }
 
 public class TestNullableProgram
@@ -112,6 +127,25 @@ public class TestNullableProgram
         {
             Calls++;
             return order;
+        }
+
+        public JsonObject Inspect(JsonObject value) => Echo(value);
+        public JsonNode Document(JsonNode value) => Echo(value);
+        public JsonArray Rows(JsonArray values) => Echo(values);
+        public object Untyped(object value) => Echo(value);
+        public JsonElement Element(JsonElement value) => Echo(value);
+        public JsonElement[] Elements(JsonElement[] values) => Echo(values);
+        public IEnumerable<object> Sequence(IEnumerable<object> values) => Echo(values);
+        public int[] Numbers(int[] values) => Echo(values);
+        public int?[] OptionalNumbers(int?[] values) => Echo(values);
+        public byte[] Bytes(byte[] values) => Echo(values);
+        public List<ProgramEntry> Collect(List<ProgramEntry> entries) => Echo(entries);
+        public IEnumerable<CustomItem> Details(IEnumerable<CustomItem> items) => Echo(items);
+
+        private T Echo<T>(T value)
+        {
+            Calls++;
+            return value;
         }
     }
 
@@ -216,7 +250,10 @@ public class TestNullableProgram
         CheckExecution<ProgramOrder>("""
             {"@steps":[{"@func":"Order","@args":[{
                 "Payload":{"value":null,"items":[1,null]},
-                "Data":[null,{"value":null}]
+                "Data":[null,{"value":null}],
+                "Document":{"entries":[null]},
+                "Properties":{"note":null},
+                "Rows":[null]
             }]}]}
             """, order =>
         {
@@ -225,7 +262,119 @@ public class TestNullableProgram
             Assert.Equal(JsonValueKind.Null, payload.GetProperty("items")[1].ValueKind);
             Assert.Equal(JsonValueKind.Null, order.Data[0].ValueKind);
             Assert.Equal(JsonValueKind.Null, order.Data[1].GetProperty("value").ValueKind);
+            Assert.Null(Assert.Single(order.Document["entries"].AsArray()));
+            Assert.True(order.Properties.ContainsKey("note"));
+            Assert.Null(Assert.Single(order.Rows));
         });
+
+    [Theory]
+    [InlineData("Inspect")]
+    [InlineData("Document")]
+    public Task JsonObjectArgumentsAllowNullsInsideTheObject(string method) =>
+        CheckExecution<JsonObject>($$"""
+            {"@steps":[{"@func":"{{method}}","@args":[{"nested":[null]}]}]}
+            """, obj => Assert.Null(Assert.Single(obj["nested"].AsArray())));
+
+    [Theory]
+    [InlineData("Rows")]
+    [InlineData("Document")]
+    [InlineData("Element")]
+    [InlineData("Elements")]
+    [InlineData("Untyped")]
+    [InlineData("Sequence")]
+    public Task ArrayInputsAllowNullsOnlyAfterEnteringAnObject(string method) =>
+        CheckExecution<object>($$"""
+            {"@steps":[{"@func":"{{method}}","@args":[[[{"note":null}],1,true,"text"]]}]}
+            """, value =>
+        {
+            var wire = JsonSerializer.SerializeToElement(value);
+            Assert.Equal(JsonValueKind.Null, wire[0][0].GetProperty("note").ValueKind);
+            Assert.Equal(1, wire[1].GetInt32());
+            Assert.True(wire[2].GetBoolean());
+            Assert.Equal("text", wire[3].GetString());
+        });
+
+    [Fact]
+    public Task ListsBindNullableMembersOnTheDeclaredElementType() =>
+        CheckExecution<List<ProgramEntry>>("""
+            {"@steps":[{"@func":"Collect","@args":[[{"Count":null,"memo":null,"Revision":9}]]}]}
+            """, entries =>
+        {
+            var entry = Assert.Single(entries);
+            Assert.Null(entry.Memo);
+            Assert.Null(entry.Count);
+            Assert.Equal(9, entry.Revision);
+        });
+
+    [Fact]
+    public async Task NumericCollectionsBindToTheDeclaredElementType()
+    {
+        await CheckExecution<int[]>("""{"@steps":[{"@func":"Numbers","@args":[[1,2]]}]}""",
+            values => Assert.Equal([1, 2], values));
+        await CheckExecution<int?[]>("""{"@steps":[{"@func":"OptionalNumbers","@args":[[1,2]]}]}""",
+            values => Assert.Equal([1, 2], values));
+        await CheckExecution<byte[]>("""{"@steps":[{"@func":"Bytes","@args":[[0,255]]}]}""",
+            values => Assert.Equal(new byte[] { 0, 255 }, values));
+    }
+
+    [Fact]
+    public Task JsonBindingKeepsIntegerTokensBeyondDoublePrecision() =>
+        CheckExecution<JsonElement>("""
+            {"@steps":[{"@func":"Element","@args":[[9007199254740993,{"id":9007199254740993}]]}]}
+            """, result =>
+        {
+            Assert.Equal(9007199254740993L, result[0].GetInt64());
+            Assert.Equal(9007199254740993L, result[1].GetProperty("id").GetInt64());
+        });
+
+    [Fact]
+    public void FunctionCallValidationChecksJsonAndCollectionArguments()
+    {
+        var api = new Api<IEntryProgram>(new EntryProgram());
+        var validator = new FunctionCallValidator<IEntryProgram>(api);
+        using var valid = Json.Parse<Program>("""
+            {"@steps":[
+                {"@func":"Read","@args":[{"Count":1}]},
+                {"@func":"Collect","@args":[[{"Count":null}]]},
+                {"@func":"Document","@args":[[{"value":null}]]}
+            ]}
+            """);
+        using var invalid = Json.Parse<Program>("""{"@steps":[{"@func":"Sequence","@args":[[null]]}]}""");
+        var result = validator.ValidateProgram(valid);
+        Assert.True(result.Success, result.Message);
+        Assert.False(validator.ValidateProgram(invalid).Success);
+    }
+
+    [Theory]
+    [InlineData("Inspect", "[1]")]
+    [InlineData("Rows", """{"note":1}""")]
+    [InlineData("Collect", """["not an entry"]""")]
+    [InlineData("Collect", """{"Count":1}""")]
+    [InlineData("Collect", "[{}]")]
+    [InlineData("Numbers", "[1.5]")]
+    [InlineData("OptionalNumbers", "[null]")]
+    public async Task WrongLiteralShapesFailBeforeEarlierCallsRun(string method, string argument)
+    {
+        var implementation = new EntryProgram();
+        var api = new Api<IEntryProgram>(implementation);
+        using var program = Json.Parse<Program>($$"""
+            {"@steps":[{"@func":"Untyped","@args":[1]},{"@func":"{{method}}","@args":[{{argument}}]}]}
+            """);
+        Assert.False(new FunctionCallValidator<IEntryProgram>(api).ValidateProgram(program).Success);
+        Assert.False(new ProgramValidator<IEntryProgram>(api).ValidateProgram(program).Success);
+        Assert.Throws<ProgramException>(() => program.Run(api));
+        await Assert.ThrowsAsync<ProgramException>(() => program.RunAsync(api));
+        Assert.Throws<ProgramException>(() => CSharpProgramTranspiler.GenerateCode(program, api.Type));
+        Assert.Equal(0, implementation.Calls);
+    }
+
+    [Fact]
+    public Task EnumerableInputsBindPolymorphicLiteralsAndReferences() =>
+        CheckExecution<IEnumerable<CustomItem>>("""
+            {"@steps":[{"@func":"GetDetail"},{"@func":"Details","@args":[[
+                {"kind":7,"Number":null,"Revision":13},{"@ref":0},{"@func":"GetDetail"}
+            ]]}]}
+            """, entries => Assert.Equal([13, 37, 37], entries.Select(item => Assert.IsType<NumberedItem>(item).Revision)));
 
     private const string PolymorphicResults = """
         {"@steps":[
@@ -356,6 +505,17 @@ public class TestNullableProgram
     [InlineData("""{"Alternate":{"kind":7,"Number":null}}""", "Order")]
     [InlineData("""{"Payload":null}""", "Order")]
     [InlineData("""{"Data":null}""", "Order")]
+    [InlineData("""{"Document":null}""", "Order")]
+    [InlineData("""{"Properties":null}""", "Order")]
+    [InlineData("""{"Rows":null}""", "Order")]
+    [InlineData("[null]", "Untyped")]
+    [InlineData("[[null]]", "Document")]
+    [InlineData("[null]", "Rows")]
+    [InlineData("[[null]]", "Elements")]
+    [InlineData("[null]", "Sequence")]
+    [InlineData("[null]", "Collect")]
+    [InlineData("""[{"Count":1,"Title":null}]""", "Collect")]
+    [InlineData("""[{"kind":7,"Revision":null}]""", "Details")]
     [InlineData("""{"Payload":{"value":null},"Unknown":null}""", "Order")]
     [InlineData("""{"Data":[{"@func":"Read","@args":[{"Title":null}]}]}""", "Order")]
     [InlineData("""{"Names":null}""", "Order")]

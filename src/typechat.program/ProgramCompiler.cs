@@ -48,7 +48,7 @@ public class ProgramCompiler
         ArgumentVerify.ThrowIfNull(apiImpl, nameof(apiImpl));
         ArgumentVerify.ThrowIfNull(program, nameof(program));
 
-        new ObjectNullValidator(_apiTypeInfo).Visit(program);
+        new ArgumentLiteralValidator(_apiTypeInfo).Visit(program);
         Clear();
 
         _apiImpl = LinqExpression.Constant(apiImpl);
@@ -164,6 +164,11 @@ public class ProgramCompiler
         for (int i = 0; i < expressions.Length; ++i)
         {
             ParameterInfo param = paramsInfo[i];
+            if (param.ParameterType.RequiresJsonBinding(expressions[i]))
+            {
+                args[i] = CastFromJsonNode(CompileJsonNode(expressions[i]), param.ParameterType);
+                continue;
+            }
             switch (expressions[i])
             {
                 default:
@@ -200,7 +205,7 @@ public class ProgramCompiler
                         ProgramException.ThrowTypeMismatch(call, param, objType);
                     }
                     var jsonObjExpr = Compile(objExpr);
-                    args[i] = CastFromJsonObject(jsonObjExpr, param.ParameterType);
+                    args[i] = CastFromJsonNode(jsonObjExpr, param.ParameterType);
                     break;
             }
         }
@@ -217,10 +222,16 @@ public class ProgramCompiler
                 items[i] = Compile(array, itemType.GetElementType());
                 continue;
             }
+            if (expressions[i] is ValueExpr { ValueType: JsonValueKind.Number } number &&
+                itemType is not null && itemType.IsNumber() && itemType != typeof(double))
+            {
+                items[i] = LinqExpression.Constant(number.Value.Deserialize(itemType), itemType);
+                continue;
+            }
             items[i] = Compile(expressions[i]);
             if (itemType is not null)
             {
-                items[i] = CastFromJsonObject(items[i], itemType);
+                items[i] = CastFromJsonNode(items[i], itemType);
             }
             else if (items[i].Type.IsValueType)
             {
@@ -329,6 +340,9 @@ public class ProgramCompiler
                     LinqExpression.NewArrayInit(typeof(JsonNode), array.Value.Select(CompileJsonNode)));
             case ValueExpr { ValueType: JsonValueKind.Null }:
                 return LinqExpression.Constant(null, typeof(JsonNode));
+            case ValueExpr { ValueType: JsonValueKind.Number } number:
+                var node = LinqExpression.Constant(number.ToJsonNode(), typeof(JsonNode));
+                return LinqExpression.Call(node, nameof(JsonNode.DeepClone), Type.EmptyTypes);
             case UnknownExpr unknown:
                 throw new ProgramException(ProgramException.ErrorCode.UnknownExpression, unknown.Source.Stringify());
         }
@@ -341,13 +355,13 @@ public class ProgramCompiler
             LinqExpression.Convert(result, typeof(object)), LinqExpression.Constant(result.Type, typeof(Type)));
     }
 
-    private LinqExpression CastFromJsonObject(LinqExpression srcExpr, Type type)
+    private LinqExpression CastFromJsonNode(LinqExpression srcExpr, Type type)
     {
         if (srcExpr.Type == type)
         {
             return srcExpr;
         }
-        if (!type.IsJsonObject())
+        if (!type.IsAssignableFrom(srcExpr.Type))
         {
             srcExpr = LinqExpression.Call(
                 CompilerApi.DeserializeMethod.Method,
@@ -417,7 +431,7 @@ public class ProgramCompiler
          * Do NOT delete or alter them without testing
          */
 
-        public static object? Deserialize(JsonObject obj, Type type)
+        public static object? Deserialize(JsonNode obj, Type type)
         {
             return JsonSerializer.Deserialize(obj, type, JsonProgramConvertor.ArgumentOptions);
         }

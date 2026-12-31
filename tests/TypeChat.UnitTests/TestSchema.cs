@@ -334,6 +334,22 @@ public class TestSchema : TypeChatTest
     }
 
     [Fact]
+    public void FreeFormArgumentArraysSwitchToOrdinaryJsonOnlyInsideObjects()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(IEntryProgram)).Schema.Text;
+        Assert.Contains("Untyped(value: JsonArgument): JsonElement;", schema);
+        Assert.Contains("Element(value: JsonArgument): JsonElement | null;", schema);
+        Assert.Contains("Elements(values: JsonArgument[]): (JsonElement | null)[];", schema);
+        Assert.Contains("Sequence(values: JsonArgument[]): JsonElement[];", schema);
+        Assert.Contains("Document(value: JsonArgument): JsonElement;", schema);
+        Assert.Contains("Rows(values: JsonArgument[]): (JsonElement | null)[];", schema);
+        Assert.Contains("Properties: Record<string, JsonElement | null>;", schema);
+        Assert.Contains("type JsonArgument = string | number | boolean | { [key: string]: JsonElement | null } | JsonArgument[];", schema);
+        Assert.DoesNotContain("interface JsonNode", schema);
+        Assert.DoesNotContain("JsonNodeOptions", schema);
+    }
+
+    [Fact]
     public void DiscriminatorsBelongToTheDeclaredBaseNotTheRuntimeClass()
     {
         var detail = new NumberedItem();
@@ -823,7 +839,7 @@ public class TestSchema : TypeChatTest
         // Need better verifier
         var lines = schema.Schema.Text.Lines();
         Assert.True(lines.ContainsSubstring("interface", "IStringAPI"));
-        Assert.Contains("concat(args: JsonElement[]): string;", schema.Schema.Text);
+        Assert.Contains("concat(args: JsonArgument[]): string;", schema.Schema.Text);
         Assert.Contains("type JsonElement =", schema.Schema.Text);
         Assert.True(lines.ContainsSubstring("string", "lowercase", "string"));
     }

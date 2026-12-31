@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 
 namespace Microsoft.TypeChat.Schema;
@@ -79,6 +80,7 @@ public class TypescriptExporter : TypeExporter<Type>
     private readonly Dictionary<Type, string> _typeNames = new();
     private readonly HashSet<string> _reservedNames = new();
     private readonly HashSet<string> _emittedDeclarations = new();
+    private string? _jsonArgumentName;
 
     public TypescriptExporter(TextWriter writer)
         : this(new TypescriptWriter(writer))
@@ -172,18 +174,27 @@ public class TypescriptExporter : TypeExporter<Type>
         _typeNames.Clear();
         _reservedNames.Clear();
         _emittedDeclarations.Clear();
+        _jsonArgumentName = null;
         _types = new TypeUseContext();
     }
 
     public override void ExportPending()
     {
         base.ExportPending();
+        if (_jsonArgumentName is not null && _emittedDeclarations.Add(_jsonArgumentName))
+        {
+            ExportJsonAlias(_jsonArgumentName, argument: true);
+        }
         _vocabExporter?.ExportPending();
     }
 
     public override void ExportType(Type type)
     {
-        if (type.IsDictionary(out _, out Type valueType))
+        if (type.IsJsonDom())
+        {
+            ExportClass(type);
+        }
+        else if (type.IsDictionary(out _, out Type valueType))
         {
             AddPending(valueType);
         }
@@ -221,11 +232,17 @@ public class TypescriptExporter : TypeExporter<Type>
             return this;
         }
 
-        if (type == typeof(JsonElement))
+        if (type.IsJsonDom())
         {
             string name = InterfaceName(type, result: false);
-            _writer.Type(name).Space().Assign().Space()
-                .Append($"string | number | boolean | {{ [key: string]: {name} | null }} | ({name} | null)[]").EOS();
+            if (type == typeof(JsonElement))
+            {
+                ExportJsonAlias(name, argument: false);
+            }
+            else
+            {
+                _writer.Type(name).Space().Assign().Space().Name(JsonDataType(type, argument: false)).EOS();
+            }
             AddExported(type);
             return this;
         }
@@ -629,7 +646,8 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 return false;
             }
-            while (argument.Type.IsDictionary(out _, out var element) || argument.Type.IsArrayLike(out element))
+            while (!argument.Type.IsFreeFormJson() &&
+                (argument.Type.IsDictionary(out _, out var element) || argument.Type.IsArrayLike(out element)))
             {
                 argument = argument.Element(element);
                 result = result.Element(element);
@@ -997,12 +1015,45 @@ public class TypescriptExporter : TypeExporter<Type>
     private string NullableDataType(TypeUse use, bool result) =>
         DataType(use, result) + (use.AllowsJsonNull(result) ? " | null" : "");
 
+    private void ExportJsonAlias(string name, bool argument)
+    {
+        // Argument arrays stay in argument context until an object member is entered.
+        string json = InterfaceName(typeof(JsonElement), result: false);
+        string element = argument ? name : $"({json} | null)";
+        _writer.Type(name).Space().Assign().Space()
+            .Append($"string | number | boolean | {{ [key: string]: {json} | null }} | {element}[]").EOS();
+    }
+
+    private string JsonDataType(Type type, bool argument)
+    {
+        if (type == typeof(JsonValue))
+        {
+            return "(string | number | boolean)";
+        }
+        AddPending(typeof(JsonElement));
+        string json = InterfaceName(typeof(JsonElement), result: false);
+        if (type == typeof(JsonObject))
+        {
+            return $"Record<string, {json} | null>";
+        }
+        if (argument)
+        {
+            _jsonArgumentName ??= AllocateName("JsonArgument");
+            return type == typeof(JsonArray) ? _jsonArgumentName + "[]" : _jsonArgumentName;
+        }
+        return type == typeof(JsonArray) ? $"({json} | null)[]" : json;
+    }
+
     private string DataType(TypeUse use, bool result, bool argument = false)
     {
         Type type = use.Type;
         if (type.IsTask())
         {
             return NullableDataType(new TypeUse(type.GetGenericType() ?? typeof(void)), result);
+        }
+        if (type.IsFreeFormJson())
+        {
+            return TypeNameMapper?.Invoke(type) ?? JsonDataType(type, argument);
         }
 
         if (type.IsDictionary(out Type keyType, out Type valueType))
@@ -1022,12 +1073,6 @@ public class TypescriptExporter : TypeExporter<Type>
         if (TypeNameMapper is not null)
         {
             typeName = TypeNameMapper(type);
-        }
-        if (typeName is null && type.IsFreeFormJson())
-        {
-            // Describe the JSON value, not JsonElement's CLR accessors.
-            AddPending(typeof(JsonElement));
-            return InterfaceName(typeof(JsonElement), result);
         }
         if (typeName is null)
         {
@@ -1087,7 +1132,7 @@ public class TypescriptExporter : TypeExporter<Type>
         {
             type = type.GetGenericType() ?? typeof(void);
         }
-        while (type.IsDictionary(out _, out var element) || type.IsArrayLike(out element))
+        while (!type.IsFreeFormJson() && (type.IsDictionary(out _, out var element) || type.IsArrayLike(out element)))
         {
             type = element;
         }

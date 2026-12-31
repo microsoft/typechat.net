@@ -100,7 +100,6 @@ public class Api
         {
             return s_emptyArgs;
         }
-        // If any of input parameters are JsonObjects, deserialize them
         ConvertObjects(jsonArgs, paramsInfo);
         return jsonArgs;
     }
@@ -133,13 +132,13 @@ public class Api
         {
             return arg;
         }
-        if (arg is JsonObject jsonObj)
+        if (arg is JsonNode node)
         {
-            if (expectedType != typeof(JsonObject))
+            if (expectedType.IsJsonDom() && expectedType.IsAssignableFrom(argType))
             {
-                return JsonSerializer.Deserialize(jsonObj, expectedType, JsonProgramConvertor.ArgumentOptions);
+                return node;
             }
-            return arg;
+            return JsonSerializer.Deserialize(node, expectedType, JsonProgramConvertor.ArgumentOptions);
         }
         if (expectedType.IsArray != argType.IsArray)
         {

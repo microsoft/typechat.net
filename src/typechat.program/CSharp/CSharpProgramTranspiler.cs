@@ -76,7 +76,7 @@ public class CSharpProgramTranspiler
     {
         ArgumentVerify.ThrowIfNull(program, nameof(program));
 
-        new ObjectNullValidator(_apiTypeInfo).Visit(program);
+        new ArgumentLiteralValidator(_apiTypeInfo).Visit(program);
         Clear();
         var (buffer, writer) = BeginBlock();
         {
@@ -163,10 +163,6 @@ public class CSharpProgramTranspiler
     private void CompileArgs(CSharpWriter writer, FunctionCall function, ParameterInfo[] paramsInfo)
     {
         Expression[] expressions = function.Args;
-        if (expressions.IsNullOrEmpty())
-        {
-            return;
-        }
         if (paramsInfo.Length != expressions.Length)
         {
             ProgramException.ThrowArgCountMismatch(function, paramsInfo.Length, expressions.Length);
@@ -177,6 +173,12 @@ public class CSharpProgramTranspiler
             ParameterInfo param = paramsInfo[i];
 
             if (i > 0) { writer.ArgSep(); }
+            if (param.ParameterType.RequiresJsonBinding(expressions[i]))
+            {
+                string node = CompileJsonNode(expressions[i]);
+                CastFromJsonNode(writer, expressions[i] is ValueExpr ? $"(JsonNode)({node})" : node, param.ParameterType);
+                continue;
+            }
             switch (expressions[i])
             {
                 default:
@@ -194,7 +196,7 @@ public class CSharpProgramTranspiler
                         // Can't deserialize an object to a primitive type
                         ProgramException.ThrowTypeMismatch(function, param, objExpr.Type);
                     }
-                    CastFromJsonObject(writer, jsonObjExpr, paramsInfo[i].ParameterType);
+                    CastFromJsonNode(writer, jsonObjExpr, param.ParameterType);
                     break;
             }
         }
@@ -266,7 +268,7 @@ public class CSharpProgramTranspiler
             }
             else if (item is ObjectExpr obj && itemType is not null)
             {
-                CastFromJsonObject(writer, Compile(obj), itemType);
+                CastFromJsonNode(writer, Compile(obj), itemType);
             }
             else
             {
@@ -314,6 +316,10 @@ public class CSharpProgramTranspiler
 
     private string CompileJsonNode(Expression expression)
     {
+        if (expression is ValueExpr { ValueType: JsonValueKind.Number } number)
+        {
+            return $"JsonNode.Parse({CSharpLang.String(number.Value.GetRawText())})";
+        }
         if (expression is ArrayExpr array)
         {
             string items = string.Join(", ", array.Value.Select(CompileJsonNode));
@@ -335,7 +341,7 @@ public class CSharpProgramTranspiler
         return $"JsonSerializer.SerializeToNode{typeArgument}({value}, {ArgumentOptions})";
     }
 
-    private void CastFromJsonObject(CSharpWriter writer, string jsonObj, Type type)
+    private void CastFromJsonNode(CSharpWriter writer, string jsonObj, Type type)
     {
         if (type.IsJsonObject())
         {

@@ -29,6 +29,7 @@ public class FunctionCallValidator<TApi> : ProgramVisitor, IProgramValidator
     {
         try
         {
+            new ArgumentLiteralValidator(_api.TypeInfo).Visit(program);
             Visit(program);
             return program;
         }
@@ -68,10 +69,10 @@ public class FunctionCallValidator<TApi> : ProgramVisitor, IProgramValidator
         }
         for (int i = 0; i < args.Length; ++i)
         {
-            Type actualType = args[i].Type;
-            if (!methodInfo.Params[i].IsMatchingType(actualType))
+            var parameter = methodInfo.Params[i];
+            if (!parameter.IsMatchingType(args[i]))
             {
-                ProgramException.ThrowTypeMismatch(call, methodInfo.Params[i], actualType);
+                ProgramException.ThrowTypeMismatch(call, parameter, args[i].Type);
             }
         }
     }

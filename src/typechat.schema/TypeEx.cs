@@ -1,5 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Text.Json.Nodes;
+
 namespace Microsoft.TypeChat.Schema;
 
 public static class TypeEx
@@ -84,7 +86,10 @@ public static class TypeEx
         return type == typeof(object);
     }
 
-    internal static bool IsFreeFormJson(this Type type) => type.IsObject() || type == typeof(JsonElement);
+    internal static bool IsJsonDom(this Type type) =>
+        type == typeof(JsonElement) || typeof(JsonNode).IsAssignableFrom(type);
+
+    internal static bool IsFreeFormJson(this Type type) => type.IsObject() || type.IsJsonDom();
 
     internal static bool IsValueType(this Type type)
     {

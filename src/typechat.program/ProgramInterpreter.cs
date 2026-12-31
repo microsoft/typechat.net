@@ -78,7 +78,7 @@ public class ProgramInterpreter
     private void Initialize(Program program, Api? api)
     {
         _api = api?.TypeInfo;
-        new ObjectNullValidator(_api).Visit(program);
+        new ArgumentLiteralValidator(_api).Visit(program);
         _results.Clear();
         _callHandler = null;
         _callHandlerAsync = null;
@@ -98,15 +98,31 @@ public class ProgramInterpreter
 
     private dynamic Eval(FunctionCall call)
     {
-        dynamic[] args = Eval(call.Args);
+        dynamic[] args = BindArguments(call, Eval(call.Args));
         dynamic result = _callHandler(call.Name, args);
         return result;
     }
 
     private async Task<dynamic> EvalAsync(FunctionCall call)
     {
-        dynamic[] args = await EvalAsync(call.Args).ConfigureAwait(false);
+        dynamic[] args = BindArguments(call, await EvalAsync(call.Args).ConfigureAwait(false));
         return await _callHandlerAsync(call.Name, args);
+    }
+
+    private dynamic[] BindArguments(FunctionCall call, dynamic[] args)
+    {
+        var parameters = _api?.Get(call.Name)?.Params;
+        if (parameters is not null && parameters.Length == args.Length)
+        {
+            for (int i = 0; i < args.Length; ++i)
+            {
+                if (parameters[i].ParameterType.RequiresJsonBinding(call.Args[i]))
+                {
+                    args[i] = ToJsonNode(call.Args[i], (object?)args[i]);
+                }
+            }
+        }
+        return args;
     }
 
     private dynamic Eval(Expression expr)
@@ -253,6 +269,10 @@ public class ProgramInterpreter
 
     private JsonNode? ToJsonNode(Expression expression, object? value)
     {
+        if (expression is ValueExpr { ValueType: JsonValueKind.Number } number)
+        {
+            return number.ToJsonNode();
+        }
         if (expression is ObjectExpr)
         {
             // A literal was just built for this use, unlike a callback result.

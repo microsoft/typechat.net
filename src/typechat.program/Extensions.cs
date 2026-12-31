@@ -1,5 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Text.Json.Serialization.Metadata;
+
 namespace Microsoft.TypeChat;
 
 internal static class Extensions
@@ -14,12 +16,37 @@ internal static class Extensions
         return type.IsAssignableFrom(typeof(JsonObject));
     }
 
+    // Keep already compatible arrays and direct function results as CLR values.
+    // Other collections and JSON DOM types need the evaluated literal as JSON.
+    internal static bool RequiresJsonBinding(this Type type, Expression expression)
+    {
+        if (expression is FunctionCall or ResultReference)
+        {
+            return false;
+        }
+        if ((type.GetNullableValueType() ?? type).IsJsonDom())
+        {
+            return true;
+        }
+        if (expression is not ArrayExpr || type.IsAssignableFrom(typeof(object[])))
+        {
+            return false;
+        }
+        while (type.IsArray)
+        {
+            type = type.GetElementType();
+        }
+        // byte[] has a special base64 contract, not a JSON array contract.
+        return type.IsJsonDom() || type.IsArrayLike(out _) || type.IsNullableValueType() ||
+            (type.IsNumber() && type != typeof(double) && type != typeof(byte) && !type.IsEnum);
+    }
+
     /// <summary>
     /// Two types can be implicitly the same due to (a) equality (b) casting
     /// </summary>
     internal static bool IsConvertibleFrom(this ParameterInfo param, Type fromType)
     {
-        return (param.ParameterType == fromType ||
+        return (param.ParameterType == fromType || param.ParameterType.IsObject() ||
                param.ParameterType.IsPrimitive && fromType.IsPrimitive);
     }
 
@@ -29,18 +56,19 @@ internal static class Extensions
                 !param.ParameterType.IsString());
     }
 
-    internal static bool IsMatchingType(this ParameterInfo param, Type otherType)
+    internal static bool IsMatchingType(this ParameterInfo param, Expression argument)
     {
         Type expectedType = param.ParameterType;
-        if (expectedType.IsArray)
+        if (expectedType.IsAssignableFrom(argument.Type) || expectedType.RequiresJsonBinding(argument))
         {
-            if (!otherType.IsArray)
-            {
-                return false;
-            }
-            return (expectedType.GetElementType() == otherType.GetElementType());
+            return true;
         }
-        return (expectedType.IsAssignableFrom(otherType));
+        if (argument is ArrayExpr)
+        {
+            return expectedType.IsArrayLike(out _);
+        }
+        return argument is ObjectExpr && JsonProgramConvertor.ArgumentOptions.GetTypeInfo(expectedType).Kind is
+            JsonTypeInfoKind.Object or JsonTypeInfoKind.Dictionary;
     }
 
     internal static string Stringify<T>(this T value)
