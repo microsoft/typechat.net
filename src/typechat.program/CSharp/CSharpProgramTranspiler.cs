@@ -63,6 +63,7 @@ public class CSharpProgramTranspiler
     internal string ApiVarName { get; set; } = "api";
     internal string ResultVarPrefix { get; set; } = "step";
     internal string MethodName { get; set; } = "Run";
+    internal HashSet<ApiMethod> UsedMethods { get; } = new();
 
     public IList<string> Namespaces => _namespaces;
 
@@ -81,7 +82,6 @@ public class CSharpProgramTranspiler
         {
             _minIndent = 1;
             writer.Using(_namespaces);
-            writer.Using(_apiType.Namespace);
             writer.BeginClass(_className);
             {
                 writer.Append(CompileProgramMethods(program));
@@ -97,6 +97,7 @@ public class CSharpProgramTranspiler
         _minIndent = 0;
         _blocks.Clear();
         _resultTypes.Clear();
+        UsedMethods.Clear();
     }
 
     private string CompileProgramMethods(Program program)
@@ -151,6 +152,7 @@ public class CSharpProgramTranspiler
     private void Compile(CSharpWriter writer, FunctionCall function, bool inline)
     {
         var apiInfo = _apiTypeInfo[function.Name];
+        UsedMethods.Add(apiInfo);
         writer.BeginMethodCall(ApiVarName, function.Name);
         {
             CompileArgs(writer, function, apiInfo.Params);
@@ -253,7 +255,7 @@ public class CSharpProgramTranspiler
     private string Compile(ArrayExpr arrayExpr, Type? itemType)
     {
         var (sw, writer) = BeginBlock();
-        writer.BeginArray(itemType?.Name ?? CSharpLang.Types.Dynamic);
+        writer.BeginArray(itemType is null ? CSharpLang.Types.Dynamic : CSharpLang.TypeName(itemType));
         for (int i = 0; i < arrayExpr.Value.Length; ++i)
         {
             if (i > 0) { writer.ArgSep(); }
@@ -341,7 +343,7 @@ public class CSharpProgramTranspiler
         }
         else
         {
-            string targetType = type.Name;
+            string targetType = CSharpLang.TypeName(type);
             writer.Cast(targetType);
             writer.StaticCall("JsonSerializer.Deserialize", jsonObj, CSharpLang.TypeOf(targetType), ArgumentOptions);
         }

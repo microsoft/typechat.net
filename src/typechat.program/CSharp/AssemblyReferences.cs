@@ -16,14 +16,28 @@ public class AssemblyReferences : HashSet<string>
     {
         Add(
             typeof(object),
+            typeof(JsonSerializer),
             typeof(System.Runtime.CompilerServices.DynamicAttribute)
         );
         string runtimeDir = CSharpProgramCompiler.GetRuntimeLocation();
         Add(runtimeDir, "System.Runtime.dll");
         Add(runtimeDir, "System.Collections.dll");
-        Add(runtimeDir, "System.Text.Json.dll");
         Add(runtimeDir, "System.Threading.dll");
         Add(runtimeDir, "System.Threading.Tasks.dll");
+    }
+
+    internal void AddSignatureType(Type type)
+    {
+        if (type.HasElementType)
+        {
+            AddSignatureType(type.GetElementType());
+            return;
+        }
+        Add(type);
+        foreach (var argument in type.GetGenericArguments())
+        {
+            AddSignatureType(argument);
+        }
     }
 
     /// <summary>

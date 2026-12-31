@@ -26,6 +26,51 @@ internal class CSharpLang : CodeLanguage
         return $"typeof({type})";
     }
 
+    public static string TypeName(Type type)
+    {
+        if (type.IsArray)
+        {
+            return TypeName(type.GetElementType()) + "[" + new string(',', type.GetArrayRank() - 1) + "]";
+        }
+        if (type.ContainsGenericParameters || type.IsByRef || type.IsPointer)
+        {
+            throw new NotSupportedException($"Cannot emit a C# type reference for {type}.");
+        }
+
+        // Reflection puts the enclosing types' arguments first on a constructed nested type.
+        Type[] arguments = type.GetGenericArguments();
+        var names = new Stack<string>();
+        for (var part = type; part is not null; part = part.DeclaringType)
+        {
+            string name = Identifier(part.Name.Split('`')[0]);
+            int inherited = part.DeclaringType?.GetGenericArguments().Length ?? 0;
+            int count = part.GetGenericArguments().Length - inherited;
+            if (count > 0)
+            {
+                name += "<" + string.Join(", ", arguments.Skip(inherited).Take(count).Select(TypeName)) + ">";
+            }
+            names.Push(name);
+        }
+        if (!string.IsNullOrEmpty(type.Namespace))
+        {
+            names.Push(string.Join(".", type.Namespace.Split('.').Select(Identifier)));
+        }
+        return "global::" + string.Join(".", names);
+    }
+
+    private static string Identifier(string name)
+    {
+        if (SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None)
+        {
+            return "@" + name;
+        }
+        if (!SyntaxFacts.IsValidIdentifier(name))
+        {
+            throw new NotSupportedException($"Cannot emit '{name}' as a C# identifier.");
+        }
+        return name;
+    }
+
     public static string String(string value)
     {
         return SymbolDisplay.FormatLiteral(value, quote: true);
@@ -147,12 +192,7 @@ internal class CSharpWriter : CodeWriter
 
     public CSharpWriter Variable(string name, Type type, int number = 0)
     {
-        if (type.IsArray)
-        {
-            return Variable(name, type.GetElementType().Name, true, number);
-
-        }
-        return Variable(name, type.Name, false, number);
+        return Variable(name, CSharpLang.TypeName(type), false, number);
     }
 
     public CSharpWriter Variable(string name, string type, bool isArray, int number = 0)

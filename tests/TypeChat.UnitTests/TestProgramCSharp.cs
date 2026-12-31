@@ -6,6 +6,37 @@ namespace Microsoft.TypeChat.Tests;
 
 public class TestProgramCSharp : ProgramTest
 {
+    public record Item(string Text);
+
+    public class Container<T>
+    {
+        public record Entry<U>(T Key, U Value);
+    }
+
+    public interface INestedApi
+    {
+        string Save(Item[] items, Container<int>.Entry<Name>[] entries);
+    }
+
+    private sealed class NestedApi : INestedApi
+    {
+        public string Save(Item[] items, Container<int>.Entry<Name>[] entries) =>
+            $"{items[0].Text} {entries[0].Key}: {entries[0].Value.FirstName}";
+    }
+
+    [Fact]
+    public void CompileNestedAndConstructedElementTypes()
+    {
+        using var program = Json.Parse<Program>("""
+            {"@steps":[{"@func":"Save","@args":[
+                [{"Text":"Item"}], [{"Key":7,"Value":{"FirstName":"Ada"}}]
+            ]}]}
+            """);
+        var compiled = CSharpProgramCompiler.Compile(program, typeof(INestedApi));
+        Assert.True(compiled.Success, compiled.Message);
+        Assert.Equal("Item 7: Ada", (string)compiled.Value.Run(new NestedApi()));
+    }
+
     [Theory]
     [MemberData(nameof(GetMathPrograms))]
     public void TestMath(string source, double expectedResult)
