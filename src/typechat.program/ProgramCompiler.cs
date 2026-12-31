@@ -266,7 +266,6 @@ public class ProgramCompiler
         var block = BeginBlock();
         var jsonObjExpr = LinqExpression.Variable(typeof(JsonObject));
         {
-            MethodCallExpression addJsonPropertyExpr = null;
             JsonObject jsonObj = new JsonObject();
             // Array and object properties are attached at run time, so each invocation
             // needs its own copy of the literal properties.
@@ -275,41 +274,13 @@ public class ProgramCompiler
 
             foreach (var property in expr.Value)
             {
-                switch (property.Value)
+                if (property.Value is ValueExpr value)
                 {
-                    default:
-                        throw new InvalidOperationException();
-
-                    case ValueExpr value:
-                        // Constants we can just preinject
-                        JsonNode node = value.ToJsonNode();
-                        jsonObj.Add(property.Key, node);
-                        break;
-
-                    case FunctionCall call:
-                        // The returned JsonNode becomes a child of the json object
-                        addJsonPropertyExpr = AddJsonProperty(jsonObjExpr, property.Key, CallJsonFunc(call));
-                        block.Add(addJsonPropertyExpr);
-                        break;
-
-                    case ResultReference result:
-                        var resultExpr = Compile(result);
-                        addJsonPropertyExpr = AddJsonProperty(jsonObjExpr, property.Key, CastToJsonNode(resultExpr, resultExpr.Type));
-                        block.Add(addJsonPropertyExpr);
-                        break;
-
-                    case ArrayExpr arrayExpr:
-                        addJsonPropertyExpr = AddJsonProperty(jsonObjExpr, property.Key, CastToJsonNode(Compile(arrayExpr), typeof(Array)));
-                        block.Add(addJsonPropertyExpr);
-                        break;
-
-                    case ObjectExpr obj:
-                        addJsonPropertyExpr = AddJsonProperty(jsonObjExpr, property.Key, Compile(obj));
-                        block.Add(addJsonPropertyExpr);
-                        break;
-
-                    case UnknownExpr unknown:
-                        throw new ProgramException(ProgramException.ErrorCode.UnknownExpression, unknown.Source.Stringify());
+                    jsonObj.Add(property.Key, value.ToJsonNode());
+                }
+                else
+                {
+                    block.Add(AddJsonProperty(jsonObjExpr, property.Key, CompileJsonNode(property.Value)));
                 }
             }
             block.Add(jsonObjExpr);
@@ -336,14 +307,6 @@ public class ProgramCompiler
         return null;
     }
 
-    private UnaryExpression CallJsonFunc(FunctionCall call)
-    {
-        ApiMethod method = _apiTypeInfo[call.Name];
-        var callExpr = Compile(call, method);
-        // Convert whatever the function returned to a JsonNode
-        return CastToJsonNode(callExpr, method.ReturnType.ParameterType);
-    }
-
     private MethodCallExpression AddJsonProperty(ParameterExpression jsonObj, string name, LinqExpression value)
     {
         return LinqExpression.Call(
@@ -354,16 +317,28 @@ public class ProgramCompiler
         );
     }
 
-    private UnaryExpression CastToJsonNode(LinqExpression srcExpr, Type srcType)
+    private LinqExpression CompileJsonNode(Expression expression)
     {
-        if (!(srcType.IsPrimitive || srcType.IsString()))
+        switch (expression)
         {
-            //
-            // Direct cast not available. Serialize to JsonNode
-            //
-            srcExpr = LinqExpression.Call(CompilerApi.SerializeMethod.Method, LinqExpression.Convert(srcExpr, typeof(object)));
+            case ObjectExpr obj:
+                return Compile(obj);
+            case ArrayExpr array:
+                // Convert each result before an untyped array can erase its declared type.
+                return LinqExpression.New(CompilerApi.JsonArrayConstructor,
+                    LinqExpression.NewArrayInit(typeof(JsonNode), array.Value.Select(CompileJsonNode)));
+            case ValueExpr { ValueType: JsonValueKind.Null }:
+                return LinqExpression.Constant(null, typeof(JsonNode));
+            case UnknownExpr unknown:
+                throw new ProgramException(ProgramException.ErrorCode.UnknownExpression, unknown.Source.Stringify());
         }
-        return LinqExpression.Convert(srcExpr, typeof(JsonNode));
+        var result = Compile(expression);
+        if (result.Type.IsConvertibleToJsonNode())
+        {
+            return LinqExpression.Convert(result, typeof(JsonNode));
+        }
+        return LinqExpression.Call(CompilerApi.SerializeMethod.Method,
+            LinqExpression.Convert(result, typeof(object)), LinqExpression.Constant(result.Type, typeof(Type)));
     }
 
     private LinqExpression CastFromJsonObject(LinqExpression srcExpr, Type type)
@@ -430,6 +405,7 @@ public class ProgramCompiler
             WaitForMethod = typeInfo["WaitFor"];
         }
 
+        public static readonly ConstructorInfo JsonArrayConstructor = typeof(JsonArray).GetConstructor([typeof(JsonNode[])]);
         public static readonly ApiMethod AddNodeMethod;
         public static readonly ApiMethod DeserializeMethod;
         public static readonly ApiMethod SerializeMethod;
@@ -446,9 +422,9 @@ public class ProgramCompiler
             return JsonSerializer.Deserialize(obj, type, JsonProgramConvertor.ArgumentOptions);
         }
 
-        public static JsonNode Serialize(object obj)
+        public static JsonNode? Serialize(object? obj, Type type)
         {
-            return JsonSerializer.SerializeToNode(obj, JsonProgramConvertor.ArgumentOptions);
+            return JsonNodeEx.ToJsonNode(obj, type);
         }
 
         public static JsonObject AddNode(JsonObject obj, string name, JsonNode node)

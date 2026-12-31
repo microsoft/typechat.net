@@ -36,15 +36,22 @@ public class PizzaItem : ProgramItem
 [JsonDerivedType(typeof(NumberedItem), 7)]
 public abstract class CustomItem { }
 
-public class NumberedItem : CustomItem
+// Serializing as object would select this nearer base rather than the API's CustomItem.
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "alternateKind")]
+[JsonDerivedType(typeof(NumberedItem), "numbered")]
+public abstract class AlternateItem : CustomItem { }
+
+public class NumberedItem : AlternateItem
 {
     public int? Number { get; set; } = 1;
+    public int Revision;
 }
 
 public class ProgramOrder
 {
     [JsonPropertyName("items")] public ProgramItem[] Items { get; set; }
     public CustomItem Detail { get; set; }
+    public CustomItem[] Details { get; set; }
     [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
     public List<string?>? Names { get; } = ["initial"];
     public List<string?> Unbound { get; } = [];
@@ -57,12 +64,19 @@ public interface IEntryProgram
     ProgramEntry Read(ProgramEntry entry);
     ProgramEntry?[] Save(ProgramEntry?[] entries);
     ProgramEntry?[][] SaveRows(ProgramEntry?[][] rows);
+    CustomItem GetDetail();
     ProgramOrder Order(ProgramOrder order);
 }
 
 public class TestNullableProgram
 {
-    private sealed class EntryProgram : IEntryProgram
+    private interface IAsyncEntryProgram
+    {
+        Task<CustomItem> GetDetail();
+        ProgramOrder Order(ProgramOrder order);
+    }
+
+    private sealed class EntryProgram : IEntryProgram, IAsyncEntryProgram
     {
         public int Calls { get; private set; }
 
@@ -83,6 +97,9 @@ public class TestNullableProgram
             Calls++;
             return rows;
         }
+
+        public CustomItem GetDetail() => new NumberedItem { Number = null, Revision = 37 };
+        Task<CustomItem> IAsyncEntryProgram.GetDetail() => Task.FromResult(GetDetail());
 
         public ProgramOrder Order(ProgramOrder order)
         {
@@ -184,6 +201,43 @@ public class TestNullableProgram
             Assert.Null(Assert.IsType<PizzaItem>(Assert.Single(order.Items)).Size);
             Assert.Null(Assert.IsType<NumberedItem>(order.Detail).Number);
         });
+
+    private const string PolymorphicResults = """
+        {"@steps":[
+            {"@func":"GetDetail"},
+            {"@func":"Order","@args":[{
+                "Detail":{"@ref":0},
+                "Details":[{"@func":"GetDetail"},{"@ref":0}]
+            }]}
+        ]}
+        """;
+
+    private static void CheckDetails(ProgramOrder order)
+    {
+        static void CheckDetail(CustomItem item)
+        {
+            var detail = Assert.IsType<NumberedItem>(item);
+            Assert.Null(detail.Number);
+            Assert.Equal(37, detail.Revision);
+        }
+        CheckDetail(order.Detail);
+        Assert.Collection(order.Details, CheckDetail, CheckDetail);
+    }
+
+    [Fact]
+    public Task EmbeddedCallsAndReferencesUseTheDeclaredPolymorphicContract() =>
+        CheckExecution<ProgramOrder>(PolymorphicResults, CheckDetails);
+
+    [Fact]
+    public async Task EmbeddedAsyncResultsUseTheAwaitedContract()
+    {
+        using var program = Json.Parse<Program>(PolymorphicResults);
+        var api = new Api<IAsyncEntryProgram>(new EntryProgram());
+        CheckDetails((ProgramOrder)await program.RunAsync(api));
+        var validation = new ProgramValidator<IAsyncEntryProgram>(api).ValidateProgram(program);
+        Assert.True(validation.Success, validation.Message);
+        CheckDetails((ProgramOrder)program.Run(api));
+    }
 
     [Fact]
     public Task PopulateAddsNullableItemsWithoutReplacingTheGetter() =>

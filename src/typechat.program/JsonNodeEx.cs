@@ -1,5 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Text.Json.Serialization.Metadata;
+
 namespace Microsoft.TypeChat;
 
 internal static class JsonNodeEx
@@ -9,31 +11,28 @@ internal static class JsonNodeEx
         return (type.IsPrimitive || type.IsString());
     }
 
-    public static JsonNode ToJsonNode(dynamic obj)
+    // A runtime subtype can have several polymorphic ancestors. Use the API's
+    // contract for discriminators, but retain runtime fields on ordinary objects.
+    public static bool UseDeclaredContract(this Type type)
+    {
+        var contract = JsonProgramConvertor.ArgumentOptions.GetTypeInfo(type);
+        return contract.PolymorphismOptions is not null ||
+            contract.Kind is JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary;
+    }
+
+    public static JsonNode? ToJsonNode(object? obj, Type? declaredType = null)
     {
         if (obj is null)
         {
             return null;
         }
 
-        if (obj is dynamic[] darray)
-        {
-            JsonArray jsonArray = new JsonArray();
-            for (int i = 0; i < darray.Length; ++i)
-            {
-                dynamic value = darray[i];
-                jsonArray.Add(ToJsonNode(value));
-            }
-
-            return jsonArray;
-        }
-        else if (obj is Array array)
+        if (declaredType is null && obj is Array array)
         {
             JsonArray jsonArray = new JsonArray();
             for (int i = 0; i < array.Length; ++i)
             {
-                dynamic value = array.GetValue(i);
-                jsonArray.Add(ToJsonNode(value));
+                jsonArray.Add(ToJsonNode(array.GetValue(i)));
             }
 
             return jsonArray;
@@ -43,10 +42,11 @@ internal static class JsonNodeEx
         {
             return node.Parent is null ? node : node.DeepClone();
         }
-        if (((object)obj).GetType().IsConvertibleToJsonNode())
+        if (obj.GetType().IsConvertibleToJsonNode())
         {
-            return obj;
+            return (dynamic)obj;
         }
-        return JsonSerializer.SerializeToNode((object)obj, JsonProgramConvertor.ArgumentOptions);
+        Type contract = declaredType?.UseDeclaredContract() == true ? declaredType : typeof(object);
+        return JsonSerializer.SerializeToNode(obj, contract, JsonProgramConvertor.ArgumentOptions);
     }
 }
