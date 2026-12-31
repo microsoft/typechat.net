@@ -64,8 +64,14 @@ becomes `Count: number | null`, while an ordinary nullable integer becomes
 `Count?: number | null`. In contrast, DataAnnotations `[Required]` excludes
 `null` on the annotated member. Constructor-bound inputs use the concrete
 constructor's annotations, including for objects passed to program APIs in
-arrays. API schemas keep computed members and use getter annotations for types
-used only as results.
+arrays. Results use getter annotations and include computed members. Discovering
+a subclass does not make it an argument.
+
+When a type is used in both directions, the API schema shares one declaration
+if the shapes match. Otherwise it gives the input a separate name. For example,
+`Save(order: OrderInput): Order` lets `Order` expose a calculated `Total`
+without asking the model to supply it. The same distinction applies inside
+collections and nested objects. The .NET method signature does not change.
 
 The .NET 8 schema target combines nullable reference annotations on collection
 bases and interfaces with the supplied type arguments. Annotations declared
@@ -256,8 +262,9 @@ program.Run(api);
 
 Typed object arguments distinguish an omitted member from an explicit `null`.
 For example, omitting `Memo` keeps its initializer, while `{"Memo":null}` clears
-a nullable `Memo`. Public fields and properties are preserved when a nested
-function call or `@ref` supplies an object member.
+a nullable `Memo`. When a nested function call or `@ref` supplies a member or
+collection element, the program preserves public fields and uses the API's
+declared polymorphic result type to write the JSON discriminator.
 
 The compiler and interpreter check null literals before calling the API, including
 in objects passed in arrays. For polymorphic inputs, the literal discriminator
