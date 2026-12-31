@@ -529,11 +529,8 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
                 }
                 foreach (var part in content.EnumerateArray())
                 {
-                    if (OutputType(part, ref malformed) != "output_text")
-                    {
-                        continue;
-                    }
-                    if (!TryReadString(Field(part, "text"), out var value))
+                    if (OutputType(part, ref malformed) != "output_text" ||
+                        !TryReadString(Field(part, "text"), out var value))
                     {
                         malformed = true;
                         continue;

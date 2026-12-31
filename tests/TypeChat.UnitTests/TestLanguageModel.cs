@@ -509,6 +509,10 @@ public class TestLanguageModel : TypeChatTest
     [InlineData("""{"type":"output_text"}""")]
     [InlineData("""{"type":"output_text","text":null}""")]
     [InlineData("""{"type":"output_text","text":42}""")]
+    [InlineData("""{"type":"refusal","refusal":"declined"}""")]
+    [InlineData("""{"type":"refusal"}""")]
+    [InlineData("""{"type":"blocked"}""")]
+    [InlineData("""{"type":"other","text":"not output text"}""")]
     public async Task BadTextFragmentRejectsOtherwiseValidJsonAndRetainsBothSides(string fragment)
     {
         var config = MockOpenAIConfig(azure: false);
@@ -589,6 +593,7 @@ public class TestLanguageModel : TypeChatTest
     [InlineData("""{"output":[{"type":"message","content":[{"type":"output_text","text":"\ud800"}]}]}""")]
     [InlineData("""{"output":[{"type":"message","status":false,"content":[{"type":"output_text","text":"partial"}]}]}""")]
     [InlineData("""{"output":[{"type":"message","content":[{"type":"output_text","text":"{"},{"type":"output_text"}]}]}""")]
+    [InlineData("""{"output":[{"type":"message","content":[{"type":"output_text","text":"{"}]},{"type":"message","content":[{"type":"refusal"}]}]}""")]
     [InlineData("""{"output":[{"type":"message","status":"incomplete","content":[{"type":"output_text","text":"{"}]}]}""")]
     [InlineData("""{"status":"incomplete","output":[{"type":"message","content":[{"type":"output_text","text":"{"}]}]}""")]
     public async Task MissingOrTruncatedResponsesTextIsNotRepaired(string body)
@@ -669,7 +674,6 @@ public class TestLanguageModel : TypeChatTest
                 {"type": "reasoning"},
                 {"type": "message", "content": [
                   {"type": "output_text", "text": "first"},
-                  {"type": "refusal", "refusal": "ignored"},
                   {"type": "output_text", "text": "second"}
                 ]},
                 {"type": "message", "content": [{"type": "output_text", "text": "third"}]}

@@ -488,8 +488,10 @@ or has a non-null `role` that is not a string. A malformed role does not discard
 available message text. A Responses reply is rejected if it has no text, contains a
 malformed output item or message part, reports an error,
 has non-null `incomplete_details`, or reports a status other than `completed` on the response
-or an output item. Missing or null status is allowed. Each item and part needs a nonblank
-string `type`, and `output_text` parts need string `text`.
+or an output item. Missing or null status is allowed. Each output item needs a nonblank
+string `type`. A message must contain only `output_text` parts with string `text`.
+A refusal, blocked part, or other unsupported part rejects the whole reply even
+alongside valid text. Separate reasoning items are still allowed.
 For rejected JSON envelopes, `error.Data[CompletionInfo.ExceptionDataKey]` holds the raw
 reply and available metadata. `error.Data[FailureInfo.ExceptionDataKey]` holds any partial text,
 not a validated value, even if the remaining fragments form valid JSON.

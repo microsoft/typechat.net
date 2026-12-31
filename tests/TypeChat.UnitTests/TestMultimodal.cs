@@ -203,7 +203,7 @@ public class TestMultimodal : TypeChatTest
         const string output = """
             {"output":[
               {"type":"reasoning"},
-              {"type":"message","content":[{"type":"output_text","text":"one"},{"type":"refusal"},{"type":"output_text","text":"two"}]},
+              {"type":"message","content":[{"type":"output_text","text":"one"},{"type":"output_text","text":"two"}]},
               {"type":"message","content":[{"type":"output_text","text":"three"}]}
             ]}
             """;
