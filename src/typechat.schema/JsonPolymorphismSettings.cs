@@ -9,11 +9,8 @@ namespace Microsoft.TypeChat.Schema;
 public class JsonPolymorphismSettings
 {
     /// <summary>
-    /// Discriminators are needed for Json Polymorphism: so the Json Deserializer can distinguish which 
-    /// object should be deserialized to instances of which sub-class
-    /// By default discriminators are emitted and in a format recognized by System.Text.Json serilization
-    ///   "$type": "{type.Name}"
-    /// You can customize this using 
+    /// Emit discriminated unions for bases with System.Text.Json subtype registrations.
+    /// Unregistered subclasses use the legacy "$type" convention.
     /// </summary>
     public bool IncludeDiscriminator { get; set; } = true;
 
@@ -23,8 +20,8 @@ public class JsonPolymorphismSettings
     public bool IncludeComment { get; set; } = true;
 
     /// <summary>
-    /// Use this to customize how type discriminators are produced.
-    /// By default, the name of the type is used
+    /// Customize the legacy discriminator literal for an unregistered subclass.
+    /// Registered variants use the name and value from their declared JSON contract.
     /// </summary>
     public Func<Type, string> DiscriminatorGenerator { get; set; }
 }

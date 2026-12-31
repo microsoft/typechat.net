@@ -109,11 +109,15 @@ public class TestSchema : TypeChatTest
         var exporter = new TypescriptExporter(writer);
         exporter.ExportAPI(typeof(IInvoiceApi));
         exporter.ExportAPI(typeof(IEditInvoiceApi));
+        exporter.ExportAPI(typeof(ISummaryApi));
         string schema = writer.ToString();
         Assert.Contains("Update(invoice: InvoiceInput): Invoice;", schema);
+        Assert.Contains("Process(invoice: InvoiceInput): Summary;", schema);
+        Assert.Contains("Extra: InvoiceInput2;", schema);
         Assert.Matches(@"interface InvoiceInput\s*\{[^}]*units: number;", schema);
         Assert.DoesNotMatch(@"interface InvoiceInput\s*\{[^}]*Total:", schema);
-        Assert.Single(schema.Lines().Where(line => line == "interface Invoice {"));
+        Assert.Single(schema.Lines(), line => line == "interface Invoice {");
+        Assert.Single(schema.Lines(), line => line == "interface InvoiceInput {");
     }
 
     public class Summary { }
@@ -122,6 +126,8 @@ public class TestSchema : TypeChatTest
         public Invoice Receipt { get; set; }
         public InvoiceInput Extra { get; set; }
     }
+    public class ExtendedSummary : DetailSummary { }
+
     public class InvoiceInput
     {
         public int Code { get; set; }
@@ -139,6 +145,21 @@ public class TestSchema : TypeChatTest
         Assert.Contains("Receipt: Invoice;", schema);
         Assert.Contains("Extra: InvoiceInput;", schema);
         Assert.Matches(@"interface InvoiceInput\s*\{[^}]*Code: number;", schema);
+        Assert.Matches(@"interface Invoice\s*\{[^}]*Total: number;", schema);
+        Assert.DoesNotMatch(@"interface InvoiceInput2\s*\{[^}]*Total:", schema);
+        Assert.Matches(@"interface ExtendedSummary\s*\{[^}]*\$type: 'ExtendedSummary';[^}]*Receipt: Invoice;", schema);
+    }
+
+    [Fact]
+    public void StandaloneSchemaAfterApiUsesInputMembersForItsDependencies()
+    {
+        using var writer = new StringWriter();
+        var exporter = new TypescriptExporter(writer);
+        exporter.ExportAPI(typeof(IInvoiceApi));
+        exporter.Export(typeof(DetailSummary));
+        string schema = writer.ToString();
+        Assert.Contains("GetInvoice(): Invoice;", schema);
+        Assert.Contains("Receipt: InvoiceInput2;", schema);
         Assert.Matches(@"interface Invoice\s*\{[^}]*Total: number;", schema);
         Assert.DoesNotMatch(@"interface InvoiceInput2\s*\{[^}]*Total:", schema);
     }
@@ -224,7 +245,7 @@ public class TestSchema : TypeChatTest
         Assert.Contains("Save(values: ConditionalValues): void;", schema);
         Assert.Contains("Update(values: ConditionalValues): ConditionalValuesResult;", schema);
         Assert.Matches(@"interface ConditionalValuesResult\s*\{[^}]*Count\?: number;", schema);
-        Assert.Single(schema.Lines().Where(line => line == "interface ConditionalValues {"));
+        Assert.Single(schema.Lines(), line => line == "interface ConditionalValues {");
 
         exporter.Clear();
         writer.GetStringBuilder().Clear();
@@ -239,7 +260,9 @@ public class TestSchema : TypeChatTest
         Assert.Equal("{}", JsonSerializer.Serialize(values));
         values.Count = 1;
         values.Label = "";
-        Assert.Equal("""{"Count":1,"Label":""}""", JsonSerializer.Serialize(values));
+        var serialized = JsonSerializer.SerializeToElement(values);
+        Assert.Equal(1, serialized.GetProperty("Count").GetInt32());
+        Assert.Equal("", serialized.GetProperty("Label").GetString());
 
         string schema = TypescriptExporter.GenerateAPI(typeof(IConditionalApi)).Schema.Text;
         Assert.Contains("Update(values: ConditionalValuesInput): ConditionalValues;", schema);
@@ -258,6 +281,61 @@ public class TestSchema : TypeChatTest
         Assert.Contains("Payload: JsonElement;", schema);
         Assert.Contains("Data: JsonElement;", schema);
         Assert.DoesNotContain("ValueKind: JsonValueKind;", schema);
+    }
+
+    [Fact]
+    public void DiscriminatorsBelongToTheDeclaredBaseNotTheRuntimeClass()
+    {
+        var detail = new NumberedItem();
+        Assert.Equal(7, JsonSerializer.SerializeToElement<CustomItem>(detail).GetProperty("kind").GetInt32());
+        Assert.Equal("numbered", JsonSerializer.SerializeToElement<AlternateItem>(detail).GetProperty("alternateKind").GetString());
+
+        foreach (string schema in new[]
+        {
+            TypescriptExporter.GenerateAPI(typeof(IEntryProgram)).Schema.Text,
+            TypescriptExporter.GenerateSchema(typeof(ProgramOrder)).Schema.Text
+        })
+        {
+            Assert.Matches(@"type CustomItem =\s*\| \{ kind: 7; \} & NumberedItem;", schema);
+            Assert.Matches(@"type AlternateItem =\s*\| \{ alternateKind: ""numbered""; \} & NumberedItem;", schema);
+            Assert.Contains("""{ $type: "Pizza"; } & PizzaItem""", schema);
+            Assert.DoesNotContain("$type: 'NumberedItem'", schema);
+            Assert.DoesNotContain("extends AlternateItem", schema);
+        }
+    }
+
+    [JsonPolymorphic(TypeDiscriminatorPropertyName = "item-kind")]
+    [JsonDerivedType(typeof(TaggedLine), "order\"line")]
+    public interface ITaggedLine { }
+
+    public record TaggedLine(int Quantity) : ITaggedLine
+    {
+        public int Total => Quantity * 2;
+    }
+
+    public interface ITaggedApi
+    {
+        ITaggedLine Save(ITaggedLine item);
+    }
+
+    [Fact]
+    public void RegisteredVariantsUseTheirOwnInputAndResultMembers()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(ITaggedApi)).Schema.Text;
+        Assert.Contains("Save(item: ITaggedLineInput): ITaggedLine;", schema);
+        Assert.Contains("""{ "item-kind": "order\u0022line"; } & TaggedLineInput;""", schema);
+        Assert.Contains("""{ "item-kind": "order\u0022line"; } & TaggedLine;""", schema);
+        Assert.DoesNotMatch(@"interface TaggedLineInput\s*\{[^}]*Total:", schema);
+        Assert.Matches(@"interface TaggedLine\s*\{[^}]*Total: number;", schema);
+    }
+
+    [Fact]
+    public void ConcretePolymorphicBasesStillAllowUntaggedBaseValues()
+    {
+        string schema = TypescriptExporter.GenerateSchema(typeof(Drawing)).Schema.Text;
+        Assert.Matches(@"type Shape =\s*\| \{[^}]*\$type\?: never;[^}]*Id: string;", schema);
+        Assert.Contains("""{ $type: "Circle"; } & Circle""", schema);
+        Assert.Matches(@"interface Circle\s*\{[^}]*Id: string;", schema);
     }
 
     public record Line(int Quantity)

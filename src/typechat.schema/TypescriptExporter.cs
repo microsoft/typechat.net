@@ -21,8 +21,7 @@ namespace Microsoft.TypeChat.Schema;
 ///  - Obeys nullable and '?' annotations in C#
 ///  - Incorporates Serialization attributes such as JsonPropertyName and JsonIgnore
 ///  - Vocabularies: this is a new concept that greatly simplifies Json programming
-///  - Json Polymorphism is supported. But polymorphism Json serialiezer attributes are currently not looked at
-///  By default, the discriminator used to support polymorphism must be the same as the typename
+///  - Registered polymorphic bases use their System.Text.Json discriminators.
 /// 
 /// You can always author the Typescript schema by hand and give it to the JsonTranslator using a suitable
 /// constructor overload
@@ -75,7 +74,6 @@ public class TypescriptExporter : TypeExporter<Type>
     private TypescriptVocabExporter? _vocabExporter;
     private TypeUseContext _types = new();
     private VocabCollection _usedVocabs;
-    private readonly JsonPolymorphismSettings _polymorphism;
     private readonly Dictionary<Type, ApiShape> _apiShapes = new();
     private readonly Dictionary<Type, string> _typeNames = new();
     private readonly HashSet<string> _reservedNames = new();
@@ -99,7 +97,6 @@ public class TypescriptExporter : TypeExporter<Type>
             typeof(Nullable<>),
             typeof(Task)
         };
-        _polymorphism = new JsonPolymorphismSettings();
     }
 
     /// <summary>
@@ -116,7 +113,7 @@ public class TypescriptExporter : TypeExporter<Type>
     /// <summary>
     /// Customize how Json Polymorphism is supported in schemas
     /// </summary>
-    public JsonPolymorphismSettings PolymorphismSettings { get; set; }
+    public JsonPolymorphismSettings PolymorphismSettings { get; set; } = new();
 
     /// <summary>
     /// Should export subclasses of a given type: automatically exporting type hierarchies?
@@ -210,9 +207,10 @@ public class TypescriptExporter : TypeExporter<Type>
         // Enums are routed to ExportEnum before they reach here, and scalar value types that Json writes
         // as a single value (Guid, DateTime, DateTimeOffset, ...) are mapped to primitives in
         // Typescript.Types.ToPrimitive, so only genuine object-like structs arrive at this point.
-        if (!type.IsClass && (!type.IsValueType || type.IsPrimitive || type.IsEnum))
+        if (!type.IsClass && (!type.IsValueType || type.IsPrimitive || type.IsEnum) &&
+            !(type.IsInterface && Polymorphism(type) is not null))
         {
-            ArgumentVerify.Throw($"{type.Name} must be a class or struct");
+            ArgumentVerify.Throw($"{type.Name} must be a class, struct or registered polymorphic interface");
         }
 
         if (IsExported(type))
@@ -229,7 +227,12 @@ public class TypescriptExporter : TypeExporter<Type>
             return this;
         }
 
-        Type? baseClass = type.BaseClass();
+        if (_apiShapes.Count > 0 && !_apiShapes.ContainsKey(type))
+        {
+            // A standalone schema appended after an API can reuse its result types as inputs.
+            PrepareDeclarations([(type, false)], discoveredResults: false);
+        }
+        Type? baseClass = InterfaceBase(type);
         if (baseClass is not null)
         {
             ExportClass(baseClass);
@@ -262,9 +265,20 @@ public class TypescriptExporter : TypeExporter<Type>
         {
             return;
         }
+        ExportComments(type);
+        if (Polymorphism(type) is { } options)
+        {
+            ExportUnion(type, name, options, result);
+            return;
+        }
         var members = GetMembers(type, result);
         string? baseClassName = baseClass is null ? null : InterfaceName(baseClass, result);
-        if (baseClass is not null && members is not null && GetMembers(baseClass, result) is { } inherited)
+        if (baseClass is not null && UsesTypeNameDiscriminator(baseClass))
+        {
+            // The child's literal $type cannot override a different literal in its base.
+            baseClassName = null;
+        }
+        else if (baseClass is not null && members is not null && GetMembers(baseClass, result) is { } inherited)
         {
             // Constructor binding is specific to the concrete type. Only extend a base
             // whose inputs are still accepted; otherwise emit the concrete inputs in full.
@@ -282,12 +296,11 @@ public class TypescriptExporter : TypeExporter<Type>
             }
         }
 
-        ExportComments(type);
         _writer.BeginInterface(name, baseClassName);
         {
             _writer.PushIndent();
 
-            if (_polymorphism.IncludeDiscriminator && baseClass is not null)
+            if (UsesTypeNameDiscriminator(type))
             {
                 ExportDiscriminator(type);
             }
@@ -342,7 +355,8 @@ public class TypescriptExporter : TypeExporter<Type>
 
         var methods = type.GetMethods(MemberFlags);
         string name = TypeName(type);
-        ClassifyApiTypes(methods);
+        var parameters = methods.SelectMany(method => method.GetParameters().Append(method.ReturnParameter));
+        PrepareDeclarations(parameters.Select(p => (p.ParameterType, p.Position == -1)), discoveredResults: true);
         ExportComments(type);
         _writer.BeginInterface(name);
         _writer.PushIndent();
@@ -353,24 +367,6 @@ public class TypescriptExporter : TypeExporter<Type>
         _writer.PopIndent();
         _writer.EndInterface();
         AddExported(type);
-
-        // The pending queue deduplicates by CLR type. A later API can still need
-        // a second declaration for a type already written in the other direction.
-        foreach (var shape in _apiShapes.Values)
-        {
-            Type declared = shape.Contract.Type;
-            if (IsExported(declared) && shape.InputName != shape.ResultName)
-            {
-                if (shape.Argument)
-                {
-                    ExportDeclaration(declared, declared.BaseClass(), result: false);
-                }
-                if (shape.Result)
-                {
-                    ExportDeclaration(declared, declared.BaseClass(), result: true);
-                }
-            }
-        }
         ExportPending();
 
         return this;
@@ -462,33 +458,28 @@ public class TypescriptExporter : TypeExporter<Type>
         public HashSet<ApiShape> Containers { get; } = new();
     }
 
-    private void ClassifyApiTypes(MethodInfo[] methods)
+    private void PrepareDeclarations(IEnumerable<(Type Type, bool Result)> roots, bool discoveredResults)
     {
-        var expanded = new HashSet<(Type, bool)>();
         var discovered = new Queue<Type>();
-        var pending = new Queue<(Type Type, bool Result, ApiShape? Container, bool Inherited)>();
-        foreach (var method in methods)
+        var pending = new Queue<(Type Type, bool Result, ApiShape? Container)>();
+        foreach (var root in roots)
         {
-            foreach (var parameter in method.GetParameters())
-            {
-                pending.Enqueue((parameter.ParameterType, false, null, false));
-            }
-            pending.Enqueue((method.ReturnType, true, null, false));
+            pending.Enqueue((root.Type, root.Result, null));
         }
         while (pending.Count > 0 || discovered.Count > 0)
         {
-            // Finish explicit uses first. Other discovered classes expose results,
-            // not inputs, and their members can introduce further dependencies.
+            // Finish explicit uses first. Discovering a subclass in an API is
+            // not evidence that it is an argument.
             if (pending.Count == 0)
             {
                 Type child = discovered.Dequeue();
                 if (!_apiShapes.ContainsKey(child))
                 {
-                    pending.Enqueue((child, true, null, true));
+                    pending.Enqueue((child, discoveredResults, null));
                 }
                 continue;
             }
-            var (declared, result, container, inherited) = pending.Dequeue();
+            var (declared, result, container) = pending.Dequeue();
             Type type = Unwrap(declared);
             type = type.GetNullableValueType() ?? type;
             if (type.IsFreeFormJson())
@@ -526,33 +517,52 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 shape.Containers.Add(container);
             }
-            if (!inherited && IncludeSubclasses && shape.Contract.PolymorphismOptions is { } options &&
-                expanded.Add((type, result)))
-            {
-                foreach (var derived in options.DerivedTypes)
-                {
-                    pending.Enqueue((derived.DerivedType, result, null, false));
-                }
-            }
             if (result ? shape.Result : shape.Argument)
             {
                 continue;
             }
             shape.Result |= result;
             shape.Argument |= !result;
-            if (type.BaseClass() is { } parent)
+            if (Polymorphism(type) is { } options)
             {
-                pending.Enqueue((parent, result, null, true));
+                foreach (var variant in Variants(type, options, result))
+                {
+                    pending.Enqueue((variant.DerivedType, result, shape));
+                }
+                if (type.IsAbstract)
+                {
+                    continue;
+                }
+            }
+            if (InterfaceBase(type) is { } parent)
+            {
+                pending.Enqueue((parent, result, null));
             }
             foreach (var property in shape.Contract.Properties)
             {
                 if (result ? IsOutput(property) : IsInput(property, shape.Contract))
                 {
-                    pending.Enqueue((property.PropertyType, result, shape, false));
+                    pending.Enqueue((property.PropertyType, result, shape));
                 }
             }
         }
 
+        AllocateProjectionNames();
+        // The pending queue deduplicates by CLR type. A later export can still
+        // need the other projection of an already emitted type.
+        foreach (var shape in _apiShapes.Values)
+        {
+            Type declared = shape.Contract.Type;
+            if (IsExported(declared) && shape.Argument && shape.Result && shape.InputName != shape.ResultName)
+            {
+                ExportDeclaration(declared, InterfaceBase(declared), result: false);
+                ExportDeclaration(declared, InterfaceBase(declared), result: true);
+            }
+        }
+    }
+
+    private void AllocateProjectionNames()
+    {
         // Propagate differing child contracts through wrappers, including cycles.
         var split = new HashSet<ApiShape>();
         var different = new Queue<ApiShape>(_apiShapes.Values.Where(shape =>
@@ -588,6 +598,17 @@ public class TypescriptExporter : TypeExporter<Type>
 
     private bool SameApiShape(JsonTypeInfo contract)
     {
+        if (Polymorphism(contract.Type) is { } options)
+        {
+            if (options.DerivedTypes.Any(d => d.TypeDiscriminator is null || d.DerivedType == contract.Type))
+            {
+                return false;
+            }
+            if (contract.Type.IsAbstract)
+            {
+                return true; // Variant differences propagate to the union via Containers.
+            }
+        }
         foreach (var property in contract.Properties)
         {
             bool input = IsInput(property, contract);
@@ -622,14 +643,16 @@ public class TypescriptExporter : TypeExporter<Type>
         property.Get is not null && property.AttributeProvider is MemberInfo member &&
         member.GetCustomAttribute<JsonIgnoreAttribute>()?.Condition != JsonIgnoreCondition.WhenWriting;
 
+    private JsonTypeInfo Contract(Type type) => _apiShapes.TryGetValue(type, out var shape)
+        ? shape.Contract : s_inputOptions.GetTypeInfo(type);
+
     private Dictionary<MemberInfo, JsonPropertyInfo?>? GetMembers(Type type, bool result)
     {
         if (type.ContainsGenericParameters)
         {
             return null;
         }
-        JsonTypeInfo contract = _apiShapes.TryGetValue(type, out var shape)
-            ? shape.Contract : s_inputOptions.GetTypeInfo(type);
+        JsonTypeInfo contract = Contract(type);
         if (contract.Kind != JsonTypeInfoKind.Object)
         {
             return null;
@@ -748,9 +771,8 @@ public class TypescriptExporter : TypeExporter<Type>
         return this;
     }
 
-    private static string PropertyKey(MemberInfo member)
+    private static string PropertyKey(string name)
     {
-        string name = member.PropertyName();
         return name.Length > 0 && !char.IsDigit(name[0]) && name.All(c => char.IsLetterOrDigit(c) || c is '_' or '$')
             ? name
             : JsonSerializer.Serialize(name);
@@ -781,7 +803,7 @@ public class TypescriptExporter : TypeExporter<Type>
     {
         var (variable, optional, nullable) = MemberShape(member, type, input, result);
         ExportComments(member, optional);
-        _writer.SOL().Name(PropertyKey(member), optional).Colon().Space();
+        _writer.SOL().Name(PropertyKey(member.PropertyName()), optional).Colon().Space();
         if (!variable.Type.IsString() || !ExportJsonVocab(member))
         {
             _writer.Name(DataType(variable, result));
@@ -860,17 +882,84 @@ public class TypescriptExporter : TypeExporter<Type>
         return true;
     }
 
+    private JsonPolymorphismOptions? Polymorphism(Type type) =>
+        IncludeSubclasses && PolymorphismSettings.IncludeDiscriminator && !type.ContainsGenericParameters &&
+        type.IsDefined(typeof(JsonDerivedTypeAttribute), inherit: false)
+            ? Contract(type).PolymorphismOptions : null;
+
+    // Interfaces cannot extend a union. Emit inherited members on the concrete
+    // type instead, leaving the discriminator on the contract that declares it.
+    private Type? InterfaceBase(Type type) =>
+        type.BaseClass() is { } parent && Polymorphism(parent) is null ? parent : null;
+
+    private bool UsesTypeNameDiscriminator(Type type)
+    {
+        if (!PolymorphismSettings.IncludeDiscriminator || type.IsAbstract || type.BaseClass() is null)
+        {
+            return false;
+        }
+        for (var parent = type.BaseClass(); parent is not null; parent = parent.BaseClass())
+        {
+            if (parent.IsDefined(typeof(JsonDerivedTypeAttribute), inherit: false))
+            {
+                return false;
+            }
+        }
+        return !type.GetInterfaces().Any(i => i.IsDefined(typeof(JsonDerivedTypeAttribute), inherit: false));
+    }
+
+    private static IEnumerable<JsonDerivedType> Variants(Type type, JsonPolymorphismOptions options, bool result) =>
+        options.DerivedTypes.Where(d => d.DerivedType != type && (result || d.TypeDiscriminator is not null));
+
+    private void ExportUnion(Type type, string name, JsonPolymorphismOptions options, bool result)
+    {
+        string key = PropertyKey(options.TypeDiscriminatorPropertyName);
+        if (IncludeComments && PolymorphismSettings.IncludeComment && options.DerivedTypes.Any(d => d.TypeDiscriminator is not null))
+        {
+            _writer.SOL().Comment("Emit the discriminator first.");
+        }
+        _writer.Type(name).Space().Assign().PushIndent();
+        bool hasVariant = false;
+        if (!type.IsAbstract)
+        {
+            // A concrete base accepts an untagged value even if it also registers itself.
+            object? id = options.DerivedTypes.FirstOrDefault(d => d.DerivedType == type).TypeDiscriminator;
+            _writer.EOL().SOL().Or().Space().StartBlock().PushIndent();
+            _writer.SOL().Variable(key, id is null ? "never" : JsonSerializer.Serialize(id),
+                nullable: !result || id is null).EOL();
+            ExportMembers(type, GetMembers(type, result), result);
+            _writer.PopIndent().SOL().RBrace();
+            hasVariant = true;
+        }
+        foreach (var variant in Variants(type, options, result))
+        {
+            _writer.EOL().SOL().Or().Space();
+            if (variant.TypeDiscriminator is { } id)
+            {
+                _writer.LBrace().Space().Variable(key, JsonSerializer.Serialize(id)).Space().RBrace().Append(" & ");
+            }
+            _writer.Name(DataType(new TypeUse(variant.DerivedType), result));
+            hasVariant = true;
+        }
+        if (!hasVariant)
+        {
+            // A registration without a tag can be serialized but cannot select a subtype on input.
+            _writer.Space().Append("never");
+        }
+        _writer.PopIndent().EOS();
+    }
+
     protected virtual TypescriptExporter ExportDiscriminator(Type type)
     {
         if (!type.IsAbstract)
         {
-            string discriminator = (_polymorphism.DiscriminatorGenerator is not null) ?
-                                    _polymorphism.DiscriminatorGenerator(type) :
+            string discriminator = (PolymorphismSettings.DiscriminatorGenerator is not null) ?
+                                    PolymorphismSettings.DiscriminatorGenerator(type) :
                                     $"'{type.Name}'";
 
             _writer.SOL();
             _writer.Variable("$type", discriminator);
-            if (_polymorphism.IncludeComment)
+            if (IncludeComments && PolymorphismSettings.IncludeComment)
             {
                 _writer.Comment("Always emit first");
             }

@@ -54,6 +54,7 @@ public class ProgramOrder
     public JsonElement Data { get; set; }
     [JsonPropertyName("items")] public ProgramItem[] Items { get; set; }
     public CustomItem Detail { get; set; }
+    public AlternateItem Alternate { get; set; }
     public CustomItem[] Details { get; set; }
     [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
     public List<string?>? Names { get; } = ["initial"];
@@ -200,12 +201,14 @@ public class TestNullableProgram
     public Task DiscriminatorsSelectTheConcreteMemberContract() =>
         CheckExecution<ProgramOrder>("""
             {"@steps":[{"@func":"Order","@args":[{
-                "items":[{"$type":"Pizza","size":null}],"Detail":{"kind":7,"Number":null}
+                "items":[{"$type":"Pizza","size":null}],"Detail":{"kind":7,"Number":null},
+                "Alternate":{"alternateKind":"numbered","Number":null}
             }]}]}
             """, order =>
         {
             Assert.Null(Assert.IsType<PizzaItem>(Assert.Single(order.Items)).Size);
             Assert.Null(Assert.IsType<NumberedItem>(order.Detail).Number);
+            Assert.Null(Assert.IsType<NumberedItem>(order.Alternate).Number);
         });
 
     [Fact]
@@ -349,6 +352,8 @@ public class TestNullableProgram
     [InlineData("""{"items":[{"$type":"Pizza","Quantity":null}]}""", "Order")]
     [InlineData("""{"items":[{"$type":"Unknown","size":null}]}""", "Order")]
     [InlineData("""{"Detail":{"kind":"7","Number":null}}""", "Order")]
+    [InlineData("""{"Detail":{"alternateKind":"numbered","Number":null}}""", "Order")]
+    [InlineData("""{"Alternate":{"kind":7,"Number":null}}""", "Order")]
     [InlineData("""{"Payload":null}""", "Order")]
     [InlineData("""{"Data":null}""", "Order")]
     [InlineData("""{"Payload":{"value":null},"Unknown":null}""", "Order")]
