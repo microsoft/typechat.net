@@ -58,6 +58,38 @@ public class TestProgramCSharp : ProgramTest
     }
 
     [Theory]
+    [InlineData("quote \"here\"")]
+    [InlineData("C:\\temp\\new\\file.txt")]
+    [InlineData("backslash and quote: \\\"")]
+    [InlineData("line1\r\nline2\t\b\f\0\v\a")]
+    [InlineData("\u0085\u2028\u2029")]
+    public void TestString_EscapesValuesAndObjectKeys(string value)
+    {
+        string literal = Json.Stringify(value);
+        string source = $$"""
+            {
+              "@steps": [
+                {
+                  "@func": "concat",
+                  "@args": [[{{literal}}, { {{literal}}: {{literal}} }]]
+                }
+              ]
+            }
+            """;
+
+        Api<IStringAPI> api = TextApis.Default;
+        var validator = new ProgramValidator<IStringAPI>(api);
+        Result<Program> validated = validator.Validate(source);
+        Assert.True(validated.Success, validated.Message);
+
+        Result<ProgramAssembly> compiled = CSharpProgramCompiler.Compile(validated.Value, api.Type);
+        Assert.True(compiled.Success, compiled.Message);
+
+        string actual = compiled.Value.Run(api.Implementation);
+        Assert.Equal($"{value}({value}, {value})", actual);
+    }
+
+    [Theory]
     [MemberData(nameof(GetMathProgramsFail))]
     public void TestMath_CompileFail(string source, double expectedResults)
     {

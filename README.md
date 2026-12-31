@@ -276,6 +276,12 @@ Non-nullable and `[Required]` members reject null. Standalone null arguments,
 bare null elements in array arguments and null literals in untyped interpreter
 callbacks remain unsupported.
 
+The experimental [`CSharpProgramCompiler`](./src/typechat.program/CSharp/CSharpProgramCompiler.cs)
+backend is separate from the default expression-tree compiler. It encodes JSON string
+values and object keys as C# string literals, preserving quotes, backslashes, and control
+characters as data. Generated assemblies run in-process with the host's permissions;
+validation and compilation are not a sandbox or authorization to execute a plan.
+
 ## Microsoft.TypeChat.SemanticKernel ##
 
 TypeChat.SemanticKernel uses [Semantic Kernel 1.0](https://github.com/microsoft/semantic-kernel). It includes classes for:
