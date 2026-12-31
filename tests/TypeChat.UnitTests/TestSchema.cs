@@ -1,6 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
 using System.ComponentModel.DataAnnotations;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.Loader;
 using System.Text.Json.Serialization;
 
@@ -99,6 +100,7 @@ public class TestSchema : TypeChatTest
     {
         public string? Memo { get; set; }
         public string? DisplayMemo => Memo;
+        [AllowNull] public string Alias { get; set; }
         public required string? Label { get; init; }
         [JsonRequired] public int? Count { get; set; }
         [Required] public string? Name { get; set; }
@@ -107,6 +109,7 @@ public class TestSchema : TypeChatTest
     public interface IEntryApi
     {
         void Save(ApiEntry entry);
+        ApiEntry Read();
         Task<ILists<string?>> RoundTrip(ILists<string?> input);
     }
 
@@ -114,8 +117,12 @@ public class TestSchema : TypeChatTest
     public void ReferencedApiClassesRetainNullSeparatelyFromOmission()
     {
         var schema = TypescriptExporter.GenerateAPI(typeof(IEntryApi)).Schema.Text;
+        Assert.Contains("Save(entry: ApiEntryInput): void;", schema);
+        Assert.DoesNotMatch(@"interface ApiEntryInput\s*\{[^}]*DisplayMemo", schema);
+        Assert.Matches(@"interface ApiEntryInput\s*\{[^}]*Alias\?: string \| null;", schema);
+        Assert.Matches(@"interface ApiEntry\s*\{[^}]*Alias: string;", schema);
         Assert.Contains("Memo?: string | null;", schema);
-        Assert.Contains("DisplayMemo?: string | null;", schema);
+        Assert.Matches(@"interface ApiEntry\s*\{[^}]*DisplayMemo\?: string \| null;", schema);
         Assert.Contains("Label: string | null;", schema);
         Assert.Contains("Count: number | null;", schema);
         Assert.Contains("Name: string;", schema);
@@ -154,7 +161,12 @@ public class TestSchema : TypeChatTest
     {
         const string names = "Names?: (string | null)[];";
         Assert.Contains(names, TypescriptExporter.GenerateSchema(typeof(ProgramOrder)).Schema.Text);
-        Assert.Contains(names, TypescriptExporter.GenerateAPI(typeof(IEntryProgram)).Schema.Text);
+        string schema = TypescriptExporter.GenerateAPI(typeof(IEntryProgram)).Schema.Text;
+        Assert.Contains("Order(order: ProgramOrderInput): ProgramOrder;", schema);
+        Assert.Matches(@"interface ProgramOrderInput\s*\{[^}]*Names\?: \(string \| null\)\[\];", schema);
+        Assert.DoesNotMatch(@"interface ProgramOrderInput\s*\{[^}]*Unbound", schema);
+        Assert.Matches(@"interface ProgramOrder\s*\{[^}]*Unbound: \(string \| null\)\[\];", schema);
+        Assert.Contains("Read(entry: ProgramEntry): ProgramEntry;", schema);
     }
 
     public class Item
@@ -196,6 +208,48 @@ public class TestSchema : TypeChatTest
     {
         Invoice Save(DefaultNamedItem[] items);
         SameNamedItem Copy(SameNamedItem item);
+    }
+
+    public interface ISiblingApi
+    {
+        DefaultNamedItem Copy(SameNamedItem item);
+    }
+
+    [Fact]
+    public void ReturnOnlySiblingKeepsItsGetterContract()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(ISiblingApi)).Schema.Text;
+        Assert.Contains("interface DefaultNamedItem extends NamedItem", schema);
+        Assert.Contains("Name: string;", schema);
+        Assert.DoesNotContain("Name?: string | null;", schema);
+    }
+
+    public class NamedPage
+    {
+        public DefaultNamedItem[] Items { get; set; }
+        public NamedPage? Next { get; set; }
+    }
+
+    // A discovered subclass already owns the natural input name.
+    public class NamedPageInput : NamedPage { }
+
+    public interface IPageApi
+    {
+        Task<NamedPage> Update(NamedPage page);
+    }
+
+    [Fact]
+    public void NestedConstructorDifferencesPropagateThroughSharedApiTypes()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(IPageApi)).Schema.Text;
+        Assert.Contains("interface NamedPageInput extends NamedPage", schema);
+        Assert.Contains("Update(page: NamedPageInput2): NamedPage;", schema);
+        Assert.Matches(@"interface NamedPageInput2\s*\{[^}]*Items: DefaultNamedItemInput\[\];", schema);
+        Assert.Contains("Next?: NamedPageInput2 | null;", schema);
+        Assert.Matches(@"interface NamedPage\s*\{[^}]*Items: DefaultNamedItem\[\];", schema);
+        Assert.Contains("Next?: NamedPage | null;", schema);
+        Assert.Matches(@"interface DefaultNamedItemInput\s*\{[^}]*Name\?: string \| null;", schema);
+        Assert.Contains("interface DefaultNamedItem extends NamedItem", schema);
     }
 
     [Fact]

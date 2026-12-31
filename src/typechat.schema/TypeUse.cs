@@ -21,10 +21,10 @@ internal sealed class TypeUseContext
             : member is PropertyInfo property ? _context.Create(property) : _context.Create((FieldInfo)member);
 #endif
 
-    public TypeUse Member(MemberInfo member, Type type, JsonPropertyInfo? input)
+    public TypeUse Member(MemberInfo member, Type type, JsonPropertyInfo? input, bool read = false)
     {
 #if NET6_0_OR_GREATER
-        return new TypeUse(GetNullability(member, input));
+        return new TypeUse(GetNullability(member, input), read);
 #else
         return new TypeUse(type);
 #endif
@@ -98,13 +98,13 @@ internal readonly struct TypeUse
 #if NET6_0_OR_GREATER
     private readonly TypeUse[]? _arguments;
 
-    public TypeUse(NullabilityInfo info) : this(info.Type)
+    public TypeUse(NullabilityInfo info, bool read = false) : this(info.Type)
     {
-        IsNullable |= info.WriteState == NullabilityState.Nullable ||
-            (info.WriteState == NullabilityState.Unknown && info.ReadState == NullabilityState.Nullable);
+        var state = read || info.WriteState == NullabilityState.Unknown ? info.ReadState : info.WriteState;
+        IsNullable |= state == NullabilityState.Nullable;
         _arguments = info.ElementType is { } element
-            ? [new TypeUse(element)]
-            : Array.ConvertAll(info.GenericTypeArguments, argument => new TypeUse(argument));
+            ? [new TypeUse(element, read)]
+            : Array.ConvertAll(info.GenericTypeArguments, argument => new TypeUse(argument, read));
     }
 
     private TypeUse(Type type, Type shape, TypeUse[]? supplied, byte[] flags, ref int index) : this(type)
