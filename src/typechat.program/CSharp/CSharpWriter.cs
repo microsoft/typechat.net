@@ -1,5 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using Microsoft.CodeAnalysis.CSharp;
+
 namespace Microsoft.TypeChat.CSharp;
 
 /// <summary>
@@ -26,7 +28,7 @@ internal class CSharpLang : CodeLanguage
 
     public static string String(string value)
     {
-        return $"\"{value}\"";
+        return SymbolDisplay.FormatLiteral(value, quote: true);
     }
 
     public static string Double(double value)
@@ -296,7 +298,7 @@ internal class CSharpWriter : CodeWriter
     public CSharpWriter False() { Append(CSharpLang.Types.False); return this; }
     public CSharpWriter Literal(string value)
     {
-        DoubleQuote().Append(value).DoubleQuote();
+        Append(CSharpLang.String(value));
         return this;
     }
     public CSharpWriter Literal(double value)
