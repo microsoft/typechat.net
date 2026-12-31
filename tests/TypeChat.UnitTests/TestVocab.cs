@@ -20,6 +20,56 @@ public class TestVocab : TypeChatTest
         Choice Save(Choice value);
     }
 
+    public class VocabOrder
+    {
+        [JsonVocab("in | out", Name = "VocabOrderInput", Inline = false)]
+        public string Mode { get; set; }
+
+        [JsonVocab("red | blue", Name = "JsonArgument", Inline = false)]
+        public string Color { get; set; }
+
+        public string Display => $"{Mode}: {Color}";
+    }
+
+    public interface IOrderApi
+    {
+        VocabOrder Save(VocabOrder value, object extra);
+    }
+
+    [Fact]
+    public void NamedVocabulariesTakePrecedenceOverGeneratedAliases()
+    {
+        var schema = TypescriptExporter.GenerateAPI(typeof(IOrderApi));
+        string text = schema.Schema.Text;
+        Assert.Contains("Save(value: VocabOrderInput2, extra: JsonArgument2): VocabOrder;", text);
+        Assert.Contains("Mode: VocabOrderInput;", text);
+        Assert.Contains("Color: JsonArgument;", text);
+        Assert.Contains("type VocabOrderInput = 'in' | 'out';", text);
+        Assert.Contains("type JsonArgument = 'red' | 'blue';", text);
+        Assert.Contains("type JsonArgument2 =", text);
+        Assert.True(schema.Vocabs.Get("VocabOrderInput").Vocab.Contains("out"));
+    }
+
+    [Fact]
+    public void LaterVocabulariesDoNotOverwriteEarlierJsonAliases()
+    {
+        using var writer = new StringWriter();
+        var exporter = new TypescriptExporter(writer);
+        exporter.ExportAPI(typeof(IStringAPI));
+        string original = writer.ToString();
+        exporter.ExportAPI(typeof(IOrderApi));
+        string text = writer.ToString();
+        Assert.StartsWith(original, text);
+        Assert.Single(text.Lines(), line => line.StartsWith("type JsonArgument =", StringComparison.Ordinal));
+        Assert.Contains("Color: JsonArgument2;", text);
+        Assert.Contains("type JsonArgument2 = 'red' | 'blue';", text);
+        Assert.True(exporter.UsedVocabs.Get("JsonArgument").Vocab.Contains("red"));
+        exporter.Clear();
+        writer.GetStringBuilder().Clear();
+        exporter.ExportAPI(typeof(IOrderApi));
+        Assert.Equal(TypescriptExporter.GenerateAPI(typeof(IOrderApi)).Schema.Text, writer.ToString());
+    }
+
     [Fact]
     public void SplitApiDeclarationsShareEnforcedVocabularies()
     {

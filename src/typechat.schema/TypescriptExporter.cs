@@ -76,6 +76,7 @@ public class TypescriptExporter : TypeExporter<Type>
     private TypeUseContext _types = new();
     private VocabCollection? _usedVocabs;
     private readonly VocabCollection _declaredVocabs = new();
+    private readonly Dictionary<string, string> _vocabNames = new();
     private readonly Dictionary<Type, ApiShape> _apiShapes = new();
     private readonly Dictionary<Type, string> _typeNames = new();
     private readonly HashSet<string> _reservedNames = new();
@@ -170,12 +171,29 @@ public class TypescriptExporter : TypeExporter<Type>
         _vocabExporter?.Clear();
         _usedVocabs = null;
         _declaredVocabs.Clear();
+        _vocabNames.Clear();
         _apiShapes.Clear();
         _typeNames.Clear();
         _reservedNames.Clear();
         _emittedDeclarations.Clear();
         _jsonArgumentName = null;
         _types = new TypeUseContext();
+    }
+
+    public override void Export(Type type)
+    {
+        PrepareStandalone(type);
+        base.Export(type);
+    }
+
+    private void PrepareStandalone(Type type)
+    {
+        ArgumentVerify.ThrowIfNull(type, nameof(type));
+        // The CLR type may already have been written, but only as an API result.
+        if (_apiShapes.Count > 0 && (!_apiShapes.TryGetValue(Unwrap(type), out var shape) || !shape.Argument))
+        {
+            PrepareDeclarations([(type, false)], discoveredResults: false);
+        }
     }
 
     public override void ExportPending()
@@ -192,7 +210,7 @@ public class TypescriptExporter : TypeExporter<Type>
     {
         if (type.IsJsonDom())
         {
-            ExportClass(type);
+            ExportClassCore(type);
         }
         else if (type.IsDictionary(out _, out Type valueType))
         {
@@ -208,13 +226,18 @@ public class TypescriptExporter : TypeExporter<Type>
         }
         else
         {
-            ExportClass(type);
+            ExportClassCore(type);
         }
     }
 
     public TypescriptExporter ExportClass(Type type)
     {
-        ArgumentVerify.ThrowIfNull(type, nameof(type));
+        PrepareStandalone(type);
+        return ExportClassCore(type);
+    }
+
+    private TypescriptExporter ExportClassCore(Type type)
+    {
         // Export both reference types (classes) and non-enum value types (structs) as interfaces:
         // System.Text.Json serializes a struct's public fields/properties into a JSON object exactly
         // like a class (e.g. KeyValuePair<K,V> => { Key, Value }, a custom Money => { Amount, Currency }).
@@ -247,15 +270,10 @@ public class TypescriptExporter : TypeExporter<Type>
             return this;
         }
 
-        if (_apiShapes.Count > 0 && !_apiShapes.ContainsKey(type))
-        {
-            // A standalone schema appended after an API can reuse its result types as inputs.
-            PrepareDeclarations([(type, false)], discoveredResults: false);
-        }
         Type? baseClass = InterfaceBase(type);
         if (baseClass is not null)
         {
-            ExportClass(baseClass);
+            ExportClassCore(baseClass);
         }
 
         _apiShapes.TryGetValue(type, out var shape);
@@ -562,6 +580,11 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 if (result ? IsOutput(property) : IsInput(property, shape.Contract))
                 {
+                    if (property.PropertyType.IsString() && property.AttributeProvider is MemberInfo member &&
+                        member.JsonVocabAttribute() is { Inline: false, Name: { Length: > 0 } vocabName })
+                    {
+                        VocabularyName(vocabName);
+                    }
                     pending.Enqueue((property.PropertyType, result, shape));
                 }
             }
@@ -888,11 +911,12 @@ public class TypescriptExporter : TypeExporter<Type>
                 // No vocab
                 SchemaException.ThrowVocabNotFound(vocabAttr.Name);
             }
-            _writer.Name(vocabType.Name);
+            string alias = VocabularyName(vocabType.Name);
+            _writer.Name(alias);
             if (_declaredVocabs.Register(vocabType))
             {
                 _vocabExporter ??= new TypescriptVocabExporter(_writer, new VocabCollection());
-                _vocabExporter.AddPending(vocabType);
+                _vocabExporter.AddPending(new NamedVocab(alias, vocabType.Vocab));
             }
         }
 
@@ -1091,6 +1115,17 @@ public class TypescriptExporter : TypeExporter<Type>
         // JSON object keys are always strings; only numeric keys are represented as 'number'
         string? primitive = Typescript.Types.ToPrimitive(keyType);
         return primitive == Typescript.Types.Number ? Typescript.Types.Number : Typescript.Types.String;
+    }
+
+    private string VocabularyName(string name)
+    {
+        // Only the TypeScript alias is disambiguated. Validation uses the original name.
+        if (!_vocabNames.TryGetValue(name, out var alias))
+        {
+            alias = AllocateName(name);
+            _vocabNames.Add(name, alias);
+        }
+        return alias;
     }
 
     private string AllocateName(string stem)

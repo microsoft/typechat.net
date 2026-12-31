@@ -102,6 +102,37 @@ public class TestSchema : TypeChatTest
         Invoice Update(Invoice invoice);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StandaloneRootAfterResultEmitsTheMissingInputOnce(bool direct)
+    {
+        using var writer = new StringWriter();
+        var exporter = new TypescriptExporter(writer);
+        exporter.ExportAPI(typeof(IInvoiceApi));
+        string original = writer.ToString();
+        Assert.DoesNotContain("interface InvoiceInput", original);
+        if (direct)
+        {
+            exporter.ExportClass(typeof(Invoice));
+        }
+        else
+        {
+            TypeExporter<Type> throughBase = exporter;
+            throughBase.Export(typeof(Invoice));
+        }
+        string schema = writer.ToString();
+        Assert.StartsWith(original, schema);
+        Assert.Matches(@"interface InvoiceInput\s*\{[^}]*units: number;", schema);
+        Assert.DoesNotMatch(@"interface InvoiceInput\s*\{[^}]*Total:", schema);
+        exporter.Export(typeof(Invoice));
+        exporter.ExportClass(typeof(Invoice));
+        Assert.Equal(schema, writer.ToString());
+        exporter.ExportAPI(typeof(IEditInvoiceApi));
+        Assert.Contains("Update(invoice: InvoiceInput): Invoice;", writer.ToString());
+        Assert.Single(writer.ToString().Lines(), line => line == "interface InvoiceInput {");
+    }
+
     [Fact]
     public void ReusedExporterAddsTheMissingInputWithoutRepeatingTheResult()
     {
