@@ -253,6 +253,11 @@ public class ProgramInterpreter
 
     private JsonNode? ToJsonNode(Expression expression, object? value)
     {
+        if (expression is ObjectExpr)
+        {
+            // A literal was just built for this use, unlike a callback result.
+            return (JsonObject)value;
+        }
         if (expression is ArrayExpr array && value is object[] items)
         {
             var nodes = new JsonArray();

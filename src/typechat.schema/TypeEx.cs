@@ -84,6 +84,8 @@ public static class TypeEx
         return type == typeof(object);
     }
 
+    internal static bool IsFreeFormJson(this Type type) => type.IsObject() || type == typeof(JsonElement);
+
     internal static bool IsValueType(this Type type)
     {
         return type == typeof(ValueType);

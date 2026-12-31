@@ -49,6 +49,12 @@ internal sealed class ObjectNullValidator(ApiTypeInfo? api) : ProgramVisitor
         {
             return;
         }
+        // The enclosing member still controls replacement with null. Its raw JSON
+        // contents have no CLR member contracts; nested calls are visited separately.
+        if (target.Type.IsFreeFormJson() && (expression is ObjectExpr || (insideObject && expression is ArrayExpr)))
+        {
+            return;
+        }
         if (expression is ArrayExpr array && (insideObject || target.Type.IsArray) && target.Type.IsArrayLike(out Type element))
         {
             var item = target.Element(element);

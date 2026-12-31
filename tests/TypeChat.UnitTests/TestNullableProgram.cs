@@ -1,6 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.TypeChat.CSharp;
 
@@ -49,6 +50,8 @@ public class NumberedItem : AlternateItem
 
 public class ProgramOrder
 {
+    public object Payload { get; set; }
+    public JsonElement Data { get; set; }
     [JsonPropertyName("items")] public ProgramItem[] Items { get; set; }
     public CustomItem Detail { get; set; }
     public CustomItem[] Details { get; set; }
@@ -205,6 +208,22 @@ public class TestNullableProgram
             Assert.Null(Assert.IsType<NumberedItem>(order.Detail).Number);
         });
 
+    [Fact]
+    public Task FreeFormJsonMembersPreserveNestedNulls() =>
+        CheckExecution<ProgramOrder>("""
+            {"@steps":[{"@func":"Order","@args":[{
+                "Payload":{"value":null,"items":[1,null]},
+                "Data":[null,{"value":null}]
+            }]}]}
+            """, order =>
+        {
+            var payload = Assert.IsType<JsonElement>(order.Payload);
+            Assert.Equal(JsonValueKind.Null, payload.GetProperty("value").ValueKind);
+            Assert.Equal(JsonValueKind.Null, payload.GetProperty("items")[1].ValueKind);
+            Assert.Equal(JsonValueKind.Null, order.Data[0].ValueKind);
+            Assert.Equal(JsonValueKind.Null, order.Data[1].GetProperty("value").ValueKind);
+        });
+
     private const string PolymorphicResults = """
         {"@steps":[
             {"@func":"GetDetail"},
@@ -260,6 +279,41 @@ public class TestNullableProgram
         Assert.Null(implementation.DetailNode.Parent);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UntypedCallbacksCannotMutateLaterEmbeddedReferences(bool useAsync)
+    {
+        var original = new JsonObject { ["value"] = 1 };
+        object Call(string name, object[] args)
+        {
+            if (name == "Make")
+            {
+                return original;
+            }
+            var node = Assert.IsType<JsonObject>(args[0])["result"];
+            if (name == "Change")
+            {
+                node["value"] = 2;
+            }
+            return node["value"].GetValue<int>();
+        }
+
+        using var program = Json.Parse<Program>("""
+            {"@steps":[
+                {"@func":"Make"},
+                {"@func":"Change","@args":[{"result":{"@ref":0}}]},
+                {"@func":"Read","@args":[{"result":{"@ref":0}}]}
+            ]}
+            """);
+        var interpreter = new ProgramInterpreter();
+        object value = useAsync
+            ? await interpreter.RunAsync(program, (name, args) => Task.FromResult(Call(name, args)))
+            : interpreter.Run(program, Call);
+        Assert.Equal(1, value);
+        Assert.Null(original.Parent);
+    }
+
     [Fact]
     public Task PopulateAddsNullableItemsWithoutReplacingTheGetter() =>
         CheckExecution<ProgramOrder>("""
@@ -295,6 +349,10 @@ public class TestNullableProgram
     [InlineData("""{"items":[{"$type":"Pizza","Quantity":null}]}""", "Order")]
     [InlineData("""{"items":[{"$type":"Unknown","size":null}]}""", "Order")]
     [InlineData("""{"Detail":{"kind":"7","Number":null}}""", "Order")]
+    [InlineData("""{"Payload":null}""", "Order")]
+    [InlineData("""{"Data":null}""", "Order")]
+    [InlineData("""{"Payload":{"value":null},"Unknown":null}""", "Order")]
+    [InlineData("""{"Data":[{"@func":"Read","@args":[{"Title":null}]}]}""", "Order")]
     [InlineData("""{"Names":null}""", "Order")]
     [InlineData("""{"Unbound":[null]}""", "Order")]
     public async Task InvalidNullsAreRejectedBeforeCallingTheApi(string argument, string method = "Read")
