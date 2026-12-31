@@ -75,11 +75,15 @@ if the shapes match. Otherwise it gives each shape its own name. For example,
 `Save(order: OrderInput): Order` lets `Order` expose a calculated `Total`
 without asking the model to supply it. The same distinction applies inside
 collections and nested objects. Discovering a subclass does not make it an
-argument. When appending multiple APIs to one `TypescriptExporter`, earlier
-names stay valid: if `Order` already names the input, the result can be named
-`OrderResult`. Call `Clear()` before starting a new schema with the same exporter.
-Both declarations share the same enforced named vocabulary. Conflicting definitions
-of one vocabulary name are rejected.
+argument. When appending APIs and standalone schemas to one `TypescriptExporter`,
+earlier names stay valid. For example, if `Order` already names the result,
+`Export(typeof(Order))` or `ExportClass(typeof(Order))` adds `OrderInput` when
+the input differs. Call `Clear()` before starting a new schema with the same exporter.
+
+Non-inline vocabularies reserve their names before generated aliases. If a later
+export needs a name already in use, a suffix distinguishes the TypeScript declarations
+without changing the runtime vocabulary name. Conflicting definitions of one
+vocabulary are rejected.
 
 Registered polymorphic bases use a TypeScript union with the discriminator
 from each declared `System.Text.Json` contract. For example, a subtype
@@ -287,10 +291,15 @@ Program calls require every argument position. The generated signature for
 `[null]` is invalid, but `[{"Memo":null}]` is valid if `Memo` is nullable.
 The same rule applies to `IEnumerable<T>`, `List<T>` and free-form JSON arguments,
 including nested arrays. It does not apply to results or collections inside object
-members. The program binds supported collection literals to their declared type
-using `System.Text.Json` when the evaluated array cannot be passed directly.
+members. Assignable results pass directly to base-class and interface parameters.
+The program binds collection literals such as enum arrays using `System.Text.Json`
+when conversion is needed. Program byte arrays use numbers from 0 to 255, including
+inside lists and objects. Existing base64 inputs are also accepted.
 
-The compiler and interpreter check null literals before calling the API.
+Before calling the API, the compiler and interpreter check nested literal shapes,
+required JSON members, dictionary values, nullability and built-in number handling.
+Values produced by calls and custom converter reads are evaluated only at execution;
+errors specific to those values can still occur after earlier steps have run.
 Non-nullable and `[Required]` input members reject null. An `object`, `JsonElement`
 or `JsonNode` argument can contain `{"items":[null]}` but not `[[null]]`.
 `JsonObject` and `JsonArray` retain their object and array shapes.
@@ -301,7 +310,10 @@ and null literals in untyped interpreter callbacks remain unsupported.
 
 The experimental [`CSharpProgramCompiler`](./src/typechat.program/CSharp/CSharpProgramCompiler.cs)
 backend is separate from the default expression-tree compiler. It uses qualified
-C# names for nested and constructed generic argument types. It encodes JSON string
+C# names for nested and constructed generic argument types. If compiling the generated
+source yourself, reference `Microsoft.TypeChat.Program` for the shared, read-only
+`Api.ArgumentOptions`. The built-in compiler adds that reference automatically.
+These options do not change the application's JSON defaults. The backend encodes JSON string
 values and object keys as C# string literals, preserving quotes, backslashes, and control
 characters as data. Generated assemblies run in-process with the host's permissions;
 validation and compilation are not a sandbox or authorization to execute a plan.
