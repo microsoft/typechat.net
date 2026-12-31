@@ -3,6 +3,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.Loader;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Microsoft.TypeChat.Tests;
@@ -96,6 +97,52 @@ public class TestSchema : TypeChatTest
         Assert.Contains("Name: string;", schema);
     }
 
+    public interface IEditInvoiceApi
+    {
+        Invoice Update(Invoice invoice);
+    }
+
+    [Fact]
+    public void ReusedExporterAddsTheMissingInputWithoutRepeatingTheResult()
+    {
+        using var writer = new StringWriter();
+        var exporter = new TypescriptExporter(writer);
+        exporter.ExportAPI(typeof(IInvoiceApi));
+        exporter.ExportAPI(typeof(IEditInvoiceApi));
+        string schema = writer.ToString();
+        Assert.Contains("Update(invoice: InvoiceInput): Invoice;", schema);
+        Assert.Matches(@"interface InvoiceInput\s*\{[^}]*units: number;", schema);
+        Assert.DoesNotMatch(@"interface InvoiceInput\s*\{[^}]*Total:", schema);
+        Assert.Single(schema.Lines().Where(line => line == "interface Invoice {"));
+    }
+
+    public class Summary { }
+    public class DetailSummary : Summary
+    {
+        public Invoice Receipt { get; set; }
+        public InvoiceInput Extra { get; set; }
+    }
+    public class InvoiceInput
+    {
+        public int Code { get; set; }
+    }
+    public interface ISummaryApi
+    {
+        Summary Process(Invoice invoice);
+    }
+
+    [Fact]
+    public void DiscoveredResultMembersParticipateInSplittingAndNameAllocation()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(ISummaryApi)).Schema.Text;
+        Assert.Contains("Process(invoice: InvoiceInput2): Summary;", schema);
+        Assert.Contains("Receipt: Invoice;", schema);
+        Assert.Contains("Extra: InvoiceInput;", schema);
+        Assert.Matches(@"interface InvoiceInput\s*\{[^}]*Code: number;", schema);
+        Assert.Matches(@"interface Invoice\s*\{[^}]*Total: number;", schema);
+        Assert.DoesNotMatch(@"interface InvoiceInput2\s*\{[^}]*Total:", schema);
+    }
+
     public class ApiEntry
     {
         public string? Memo { get; set; }
@@ -126,7 +173,91 @@ public class TestSchema : TypeChatTest
         Assert.Contains("Label: string | null;", schema);
         Assert.Contains("Count: number | null;", schema);
         Assert.Contains("Name: string;", schema);
-        Assert.Contains("RoundTrip(input: ((string | null)[] | null)[]): ((string | null)[] | null)[];", schema);
+        Assert.Contains("RoundTrip(input: string[][]): ((string | null)[] | null)[];", schema);
+    }
+
+    public interface IAnnotatedApi
+    {
+        [return: MaybeNull] string Find();
+        [return: NotNull] string? Read();
+        Task<string?> ReadAsync();
+        void Copy([AllowNull] string first, [DisallowNull] string? last);
+    }
+
+    [Fact]
+    public void ApiReturnsUseReadAnnotationsAndArgumentsRequireEveryPosition()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(IAnnotatedApi)).Schema.Text;
+        Assert.Contains("Find(): string | null;", schema);
+        Assert.Contains("Read(): string;", schema);
+        Assert.Contains("ReadAsync(): string | null;", schema);
+        Assert.Contains("Copy(first: string, last: string): void;", schema);
+    }
+
+    public class ConditionalValues
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int Count { get; set; }
+
+        [JsonRequired, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Label { get; set; }
+    }
+
+    public interface IConditionalApi
+    {
+        ConditionalValues Update(ConditionalValues values);
+    }
+
+    public interface IWriteValuesApi
+    {
+        void Save(ConditionalValues values);
+    }
+
+    [Fact]
+    public void ReusedExporterKeepsEarlierInputReferencesStableUntilCleared()
+    {
+        using var writer = new StringWriter();
+        var exporter = new TypescriptExporter(writer);
+        exporter.ExportAPI(typeof(IWriteValuesApi));
+        exporter.ExportAPI(typeof(IConditionalApi));
+        string schema = writer.ToString();
+        Assert.Contains("Save(values: ConditionalValues): void;", schema);
+        Assert.Contains("Update(values: ConditionalValues): ConditionalValuesResult;", schema);
+        Assert.Matches(@"interface ConditionalValuesResult\s*\{[^}]*Count\?: number;", schema);
+        Assert.Single(schema.Lines().Where(line => line == "interface ConditionalValues {"));
+
+        exporter.Clear();
+        writer.GetStringBuilder().Clear();
+        exporter.ExportAPI(typeof(IConditionalApi));
+        Assert.Equal(TypescriptExporter.GenerateAPI(typeof(IConditionalApi)).Schema.Text, writer.ToString());
+    }
+
+    [Fact]
+    public void ConditionalWritesAffectOnlyTheResultShape()
+    {
+        var values = JsonSerializer.Deserialize<ConditionalValues>("""{"Count":0,"Label":null}""");
+        Assert.Equal("{}", JsonSerializer.Serialize(values));
+        values.Count = 1;
+        values.Label = "";
+        Assert.Equal("""{"Count":1,"Label":""}""", JsonSerializer.Serialize(values));
+
+        string schema = TypescriptExporter.GenerateAPI(typeof(IConditionalApi)).Schema.Text;
+        Assert.Contains("Update(values: ConditionalValuesInput): ConditionalValues;", schema);
+        Assert.Matches(@"interface ConditionalValuesInput\s*\{[^}]*Count: number;[^}]*Label: string \| null;", schema);
+        Assert.Matches(@"interface ConditionalValues\s*\{[^}]*Count\?: number;[^}]*Label\?: string;", schema);
+    }
+
+    [Fact]
+    public void ArrayArgumentsExcludeBareNullsWithoutChangingMembersOrResults()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(IEntryProgram)).Schema.Text;
+        Assert.Contains("Save(entries: ProgramEntry[]): (ProgramEntry | null)[];", schema);
+        Assert.Contains("SaveRows(rows: ProgramEntry[][]): (ProgramEntry | null)[][];", schema);
+        Assert.Contains("Scores: (number | null)[];", schema);
+        Assert.Contains("Labels: Record<string, string | null>;", schema);
+        Assert.Contains("Payload: JsonElement;", schema);
+        Assert.Contains("Data: JsonElement;", schema);
+        Assert.DoesNotContain("ValueKind: JsonValueKind;", schema);
     }
 
     public record Line(int Quantity)
@@ -522,7 +653,8 @@ public class TestSchema : TypeChatTest
         // Need better verifier
         var lines = schema.Schema.Text.Lines();
         Assert.True(lines.ContainsSubstring("interface", "IStringAPI"));
-        Assert.True(lines.ContainsSubstring("string", "concat", "args", "any"));
+        Assert.Contains("concat(args: JsonElement[]): string;", schema.Schema.Text);
+        Assert.Contains("type JsonElement =", schema.Schema.Text);
         Assert.True(lines.ContainsSubstring("string", "lowercase", "string"));
     }
 

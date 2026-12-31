@@ -38,7 +38,7 @@ internal sealed class TypeUseContext
         {
             info = info.GenericTypeArguments[0];
         }
-        return new TypeUse(info);
+        return new TypeUse(info, read: parameter.Position == -1);
 #else
         return new TypeUse(parameter.ParameterType);
 #endif
