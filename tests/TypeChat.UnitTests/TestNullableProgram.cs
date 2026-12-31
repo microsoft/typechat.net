@@ -101,6 +101,9 @@ public class TestNullableProgram
         public CustomItem GetDetail() => new NumberedItem { Number = null, Revision = 37 };
         Task<CustomItem> IAsyncEntryProgram.GetDetail() => Task.FromResult(GetDetail());
 
+        public JsonObject DetailNode { get; } = new() { ["kind"] = 7, ["Revision"] = 37 };
+        public JsonObject GetDetailNode() => DetailNode;
+
         public ProgramOrder Order(ProgramOrder order)
         {
             Calls++;
@@ -237,6 +240,24 @@ public class TestNullableProgram
         var validation = new ProgramValidator<IAsyncEntryProgram>(api).ValidateProgram(program);
         Assert.True(validation.Success, validation.Message);
         CheckDetails((ProgramOrder)program.Run(api));
+    }
+
+    [Fact]
+    public void CompiledArrayCanReferenceTheSameJsonResultTwice()
+    {
+        var implementation = new EntryProgram();
+        var api = new Api<EntryProgram>(implementation);
+        var result = new ProgramValidator<EntryProgram>(api).Validate("""
+            {"@steps":[
+                {"@func":"GetDetailNode"},
+                {"@func":"Order","@args":[{"Details":[{"@ref":0},{"@ref":0}]}]}
+            ]}
+            """);
+        Assert.True(result.Success, result.Message);
+        using var program = result.Value;
+        var order = (ProgramOrder)program.Run(api);
+        Assert.Equal([37, 37], order.Details.Select(item => Assert.IsType<NumberedItem>(item).Revision));
+        Assert.Null(implementation.DetailNode.Parent);
     }
 
     [Fact]

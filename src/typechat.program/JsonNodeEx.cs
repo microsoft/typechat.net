@@ -40,7 +40,8 @@ internal static class JsonNodeEx
 
         if (obj is JsonNode node)
         {
-            return node.Parent is null ? node : node.DeepClone();
+            // API results can be referenced more than once before either copy is attached.
+            return declaredType is null && node.Parent is null ? node : node.DeepClone();
         }
         if (obj.GetType().IsConvertibleToJsonNode())
         {
