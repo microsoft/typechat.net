@@ -233,10 +233,16 @@ public class TypescriptExporter : TypeExporter<Type>
     public TypescriptExporter ExportClass(Type type)
     {
         PrepareStandalone(type);
-        return ExportClassCore(type);
+        ExportClassCore(type);
+        if (_apiShapes.Count > 0)
+        {
+            // A new input projection can reference types that were never in the result.
+            ExportPending();
+        }
+        return this;
     }
 
-    private TypescriptExporter ExportClassCore(Type type)
+    private void ExportClassCore(Type type)
     {
         // Export both reference types (classes) and non-enum value types (structs) as interfaces:
         // System.Text.Json serializes a struct's public fields/properties into a JSON object exactly
@@ -252,7 +258,7 @@ public class TypescriptExporter : TypeExporter<Type>
 
         if (IsExported(type))
         {
-            return this;
+            return;
         }
 
         if (type.IsJsonDom())
@@ -267,7 +273,7 @@ public class TypescriptExporter : TypeExporter<Type>
                 _writer.Type(name).Space().Assign().Space().Name(JsonDataType(type, argument: false)).EOS();
             }
             AddExported(type);
-            return this;
+            return;
         }
 
         Type? baseClass = InterfaceBase(type);
@@ -292,8 +298,6 @@ public class TypescriptExporter : TypeExporter<Type>
             AddPending(shape?.Subclasses ?? type.Subclasses());
             AddPending(type.Implementors());
         }
-
-        return this;
     }
 
     private void ExportDeclaration(Type type, Type? baseClass, bool result)

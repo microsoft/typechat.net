@@ -102,6 +102,30 @@ public class TestSchema : TypeChatTest
         Invoice Update(Invoice invoice);
     }
 
+    public class RequestWithPrivateInput
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWriting)]
+        public Item InputOnly { get; set; }
+        public int Total => 1;
+    }
+
+    public interface IReadRequestApi
+    {
+        RequestWithPrivateInput Read();
+    }
+
+    [Fact]
+    public void DirectClassAfterApiEmitsNewInputOnlyDependencies()
+    {
+        using var writer = new StringWriter();
+        var exporter = new TypescriptExporter(writer);
+        exporter.ExportAPI(typeof(IReadRequestApi));
+        Assert.DoesNotContain("interface Item ", writer.ToString());
+        exporter.ExportClass(typeof(RequestWithPrivateInput));
+        Assert.Contains("InputOnly: Item;", writer.ToString());
+        Assert.Contains("interface Item {", writer.ToString());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
