@@ -1,5 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Globalization;
+
 namespace Microsoft.TypeChat;
 
 /// <summary>
@@ -130,17 +132,13 @@ public class Api
 
     private dynamic ConvertObject(dynamic arg, Type expectedType)
     {
-        if (arg is null && expectedType.IsValueType && !expectedType.IsNullableValueType())
+        if (arg is null || arg is JsonNode)
         {
-            throw new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Expected {expectedType.Name}, got null.");
+            return BindResult(expectedType, (object?)arg);
         }
-        if (arg is null || expectedType.IsInstanceOfType((object)arg))
+        if (expectedType.IsInstanceOfType((object)arg))
         {
             return arg;
-        }
-        if (arg is JsonNode node)
-        {
-            return JsonSerializer.Deserialize(node, expectedType, ArgumentOptions);
         }
         Type argType = arg.GetType();
         if (expectedType.IsArray != argType.IsArray)
@@ -169,6 +167,33 @@ public class Api
     }
 
     /// <summary>
+    /// Bind a nested call or step result to a program parameter without coercing
+    /// strings or narrowing numbers. Assignable objects retain their identity.
+    /// </summary>
+    public static object? BindResult(Type targetType, object? value)
+    {
+        ArgumentVerify.ThrowIfNull(targetType, nameof(targetType));
+        if (value is null && targetType.IsValueType && !targetType.IsNullableValueType())
+        {
+            throw new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Expected {targetType.Name}, got null.");
+        }
+        if (value is null || targetType.IsInstanceOfType(value))
+        {
+            return value;
+        }
+        if (value is JsonNode node)
+        {
+            return JsonSerializer.Deserialize(node, targetType, ArgumentOptions);
+        }
+        if (targetType.CanWidenFrom(value.GetType()))
+        {
+            return Convert.ChangeType(value, targetType.GetNullableValueType() ?? targetType, CultureInfo.InvariantCulture);
+        }
+        throw new ProgramException(ProgramException.ErrorCode.TypeMismatch,
+            $"Expected {targetType.Name}, got {value.GetType().Name}.");
+    }
+
+    /// <summary>
     /// Bind a program collection containing evaluated calls or references. Used by
     /// the interpreter, expression compiler and generated C#.
     /// </summary>
@@ -182,14 +207,20 @@ public class Api
             throw new ArgumentException($"Expected an array or collection type, got {collectionType}.", nameof(collectionType));
         }
 
+        Type itemType = element.GetNullableValueType() ?? element;
+        bool numeric = itemType.IsNumber() && !itemType.IsEnum;
         Array values = Array.CreateInstance(element, items.Length);
         for (int i = 0; i < items.Length; i++)
         {
             object? value = items[i];
             if (value is not null && !element.IsInstanceOfType(value))
             {
-                var node = value as JsonNode ?? JsonNodeEx.ToJsonNode(value);
-                value = JsonSerializer.Deserialize(node, element, ArgumentOptions);
+                // Widen numbers directly: serializing a float first can change its double value.
+                if (value is not JsonNode && (!numeric || !value.GetType().IsNumber()))
+                {
+                    value = JsonNodeEx.ToJsonNode(value);
+                }
+                value = BindResult(element, value);
             }
             if (value is null && element.IsValueType && !element.IsNullableValueType())
             {
@@ -230,7 +261,9 @@ public class Api
             }
             return result;
         }
-        if (collectionType.GetConstructor([typeof(IList<>).MakeGenericType(element)]) is { } wrapper)
+        var wrapper = collectionType.GetConstructor([typeof(IList<>).MakeGenericType(element)]) ??
+            collectionType.GetConstructor([typeof(System.Collections.ICollection)]);
+        if (wrapper is not null)
         {
             return wrapper.Invoke([values]);
         }

@@ -116,7 +116,10 @@ public class ProgramInterpreter
         {
             for (int i = 0; i < args.Length; ++i)
             {
-                args[i] = BindArgument(call.Args[i], (object?)args[i], parameters[i].ParameterType);
+                var type = parameters[i].ParameterType;
+                args[i] = call.Args[i] is FunctionCall or ResultReference
+                    ? Api.BindResult(type, (object?)args[i])
+                    : BindArgument(call.Args[i], (object?)args[i], type);
             }
         }
         return args;

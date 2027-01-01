@@ -298,10 +298,15 @@ Program calls require every argument position. The generated signature for
 The same rule applies to `IEnumerable<T>`, `List<T>` and free-form JSON arguments,
 including nested arrays. It does not apply to results or collections inside object
 members. Assignable results pass directly to base-class and interface parameters,
-including elements in lists. For example, a `List<IItem>` can receive objects
-returned by previous steps without serializing them. This does not make an
-unregistered interface constructible from JSON. Use a supplied schema for a
-reference-only interface, or register concrete variants for automatic export.
+including elements in `List<T>` and `ArrayList`. For example, a `List<IItem>` can
+receive objects returned by previous steps without serializing them. This does
+not make an unregistered interface constructible from JSON. Use a supplied schema
+for a reference-only interface, or register concrete variants for automatic export.
+
+Nested calls and `@ref` results support implicit numeric widening, such as an
+`int` result passed to a `double` parameter. They do not narrow numbers or
+coerce strings to numbers. A `JsonNode` result can bind to a compatible JSON
+contract, such as a `JsonObject` passed to a typed object parameter.
 
 The program binds literals to their declared types using `System.Text.Json`
 when conversion is needed, including non-null values for nullable parameters
@@ -328,7 +333,7 @@ The experimental [`CSharpProgramCompiler`](./src/typechat.program/CSharp/CSharpP
 backend is separate from the default expression-tree compiler. It uses qualified
 C# names for nested and constructed generic argument types. If compiling the generated
 source yourself, reference `Microsoft.TypeChat.Program` for the shared, read-only
-`Api.ArgumentOptions` and the `Api.BindCollection` helper for evaluated results.
+`Api.ArgumentOptions` and the `Api.BindResult` and `Api.BindCollection` helpers.
 The built-in compiler adds the required references automatically.
 These options do not change the application's JSON defaults. The backend encodes JSON string
 values and object keys as C# string literals, preserving quotes, backslashes, and control

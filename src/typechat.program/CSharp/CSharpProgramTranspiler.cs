@@ -171,7 +171,14 @@ public class CSharpProgramTranspiler
         for (int i = 0; i < expressions.Length; ++i)
         {
             if (i > 0) { writer.ArgSep(); }
-            writer.Append(CompileArgument(expressions[i], paramsInfo[i].ParameterType));
+            var type = paramsInfo[i].ParameterType;
+            string argument = CompileArgument(expressions[i], type);
+            if (ResultType(expressions[i]) is { } result && !type.IsAssignableFrom(result))
+            {
+                string target = CSharpLang.TypeName(type);
+                argument = $"({target}){CSharpLang.TypeName(typeof(Api))}.{nameof(Api.BindResult)}(typeof({target}), {argument})";
+            }
+            writer.Append(argument);
         }
     }
 
@@ -299,12 +306,7 @@ public class CSharpProgramTranspiler
             return $"new JsonArray(new JsonNode[] {{ {items} }})";
         }
         string value = Compile(expression);
-        Type? resultType = expression switch
-        {
-            FunctionCall call => _apiTypeInfo[call.Name].Method.ReturnType,
-            ResultReference reference => _resultTypes[reference.Ref],
-            _ => null
-        };
+        Type? resultType = ResultType(expression);
         if (resultType is null || resultType.IsConvertibleToJsonNode())
         {
             return value;
@@ -313,6 +315,13 @@ public class CSharpProgramTranspiler
         string typeArgument = resultType.UseDeclaredContract() ? "" : "<object>";
         return $"JsonSerializer.SerializeToNode{typeArgument}({value}, {ArgumentOptions})";
     }
+
+    private Type? ResultType(Expression expression) => expression switch
+    {
+        FunctionCall call => _apiTypeInfo[call.Name].Method.ReturnType,
+        ResultReference reference => _resultTypes[reference.Ref],
+        _ => null
+    };
 
     private string ResultVar(int resultNumber) => ResultVarPrefix + (resultNumber + 1);
 

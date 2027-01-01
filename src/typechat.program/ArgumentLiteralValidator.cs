@@ -25,6 +25,16 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
         return type.IsTask() ? type.GetGenericType() ?? typeof(void) : type;
     }
 
+    private Type? ArgumentResultType(Expression argument)
+    {
+        if (argument is ResultReference reference)
+        {
+            VisitResult(reference);
+            return _results[reference.Ref];
+        }
+        return argument is FunctionCall nested ? ResultType(nested) : null;
+    }
+
     protected override void VisitResult(ResultReference reference)
     {
         if ((uint)reference.Ref >= (uint)_results.Count)
@@ -57,19 +67,9 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
                 }
                 continue;
             }
-            if (argument is ResultReference reference)
+            if (ArgumentResultType(argument) is { } result)
             {
-                VisitResult(reference);
-            }
-            Type? result = argument switch
-            {
-                FunctionCall nested => ResultType(nested),
-                ResultReference previous => _results[previous.Ref],
-                _ => null
-            };
-            if (result is not null)
-            {
-                if (result == typeof(void) || !parameter.ParameterType.IsAssignableFrom(result))
+                if (!parameter.ParameterType.CanBindResult(result))
                 {
                     ProgramException.ThrowTypeMismatch(call, parameter, result);
                 }
@@ -118,7 +118,7 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
             // Raw arrays keep the argument restriction until an object is entered.
             if (!insideObject && expression is ArrayExpr raw)
             {
-                CheckItems(raw, new TypeUse(typeof(object)), path, insideObject: false, null);
+                CheckItems(raw, target, typeof(object), path, insideObject: false, null);
             }
             return;
         }
@@ -142,7 +142,7 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
         }
         if (expression is ArrayExpr array && type.IsArrayLike(out Type element))
         {
-            CheckItems(array, target.Element(element), path, insideObject, numberHandling ?? contract.NumberHandling);
+            CheckItems(array, target, element, path, insideObject, numberHandling ?? contract.NumberHandling);
             return;
         }
         if (expression is not ObjectExpr obj)
@@ -196,11 +196,21 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
         }
     }
 
-    private void CheckItems(ArrayExpr array, TypeUse item, string path, bool insideObject, JsonNumberHandling? handling)
+    private void CheckItems(ArrayExpr array, TypeUse collection, Type element, string path, bool insideObject,
+        JsonNumberHandling? handling)
     {
+        var item = collection.Element(element);
         for (int i = 0; i < array.Value.Length; i++)
         {
-            Check(array.Value[i], item, $"{path}[{i}]", insideObject, item.Type.IsNumber() ? handling : null);
+            var expression = array.Value[i];
+            string itemPath = $"{path}[{i}]";
+            // Embedded JSON values are serialized, not passed as CLR arguments.
+            if (!insideObject && ArgumentResultType(expression) is { } result &&
+                !element.CanBindResult(result, collectionItem: true))
+            {
+                throw Mismatch(element, itemPath);
+            }
+            Check(expression, item, itemPath, insideObject, item.Type.IsNumber() ? handling : null);
         }
     }
 

@@ -164,7 +164,15 @@ public class ProgramCompiler
         LinqExpression[] args = new LinqExpression[expressions.Length];
         for (int i = 0; i < expressions.Length; ++i)
         {
-            args[i] = CompileArgument(expressions[i], paramsInfo[i].ParameterType);
+            var type = paramsInfo[i].ParameterType;
+            var argument = CompileArgument(expressions[i], type);
+            if (argument.Type != type)
+            {
+                var result = LinqExpression.Call(typeof(Api), nameof(Api.BindResult), Type.EmptyTypes,
+                    LinqExpression.Constant(type, typeof(Type)), LinqExpression.Convert(argument, typeof(object)));
+                argument = LinqExpression.Convert(result, type);
+            }
+            args[i] = argument;
         }
         return args;
     }

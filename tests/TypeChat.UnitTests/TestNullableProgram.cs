@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Collections;
 using System.Collections.ObjectModel;
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
@@ -87,12 +88,14 @@ public interface IEntryProgram
     CustomItem GetDetail();
     ProgramOrder Order(ProgramOrder order);
     JsonObject Inspect(JsonObject value);
+    JsonObject[] Objects(JsonObject[] values);
     JsonNode Document(JsonNode value);
     JsonArray Rows(JsonArray values);
     object Untyped(object value);
     JsonElement Element(JsonElement value);
     JsonElement[] Elements(JsonElement[] values);
     IEnumerable<object> Sequence(IEnumerable<object> values);
+    ArrayList Legacy(ArrayList values);
     int[] Numbers(int[] values);
     int?[] OptionalNumbers(int?[] values);
     byte[] Bytes(byte[] values);
@@ -103,6 +106,7 @@ public interface IEntryProgram
     int Set(int value);
     int? Optional(int? value);
     long Long(long value);
+    double Sqrt(double value);
     decimal Decimal(decimal value);
     Guid[][] Ids(Guid[][] values);
     DateTimeOffset[] Dates(DateTimeOffset[] values);
@@ -153,12 +157,14 @@ public class TestNullableProgram
         }
 
         public JsonObject Inspect(JsonObject value) => Echo(value);
+        public JsonObject[] Objects(JsonObject[] values) => Echo(values);
         public JsonNode Document(JsonNode value) => Echo(value);
         public JsonArray Rows(JsonArray values) => Echo(values);
         public object Untyped(object value) => Echo(value);
         public JsonElement Element(JsonElement value) => Echo(value);
         public JsonElement[] Elements(JsonElement[] values) => Echo(values);
         public IEnumerable<object> Sequence(IEnumerable<object> values) => Echo(values);
+        public ArrayList Legacy(ArrayList values) => Echo(values);
         public int[] Numbers(int[] values) => Echo(values);
         public int?[] OptionalNumbers(int?[] values) => Echo(values);
         public byte[] Bytes(byte[] values) => Echo(values);
@@ -169,6 +175,7 @@ public class TestNullableProgram
         public int Set(int value) => Echo(value);
         public int? Optional(int? value) => Echo(value);
         public long Long(long value) => Echo(value);
+        public double Sqrt(double value) => Echo(Math.Sqrt(value));
         public decimal Decimal(decimal value) => Echo(value);
         public Guid[][] Ids(Guid[][] values) => Echo(values);
         public DateTimeOffset[] Dates(DateTimeOffset[] values) => Echo(values);
@@ -302,6 +309,62 @@ public class TestNullableProgram
         CheckExecution<IAssignableApi, bool>("""
             {"@steps":[{"@func":"Make"},{"@func":"ReadOnly","@args":[{"@ref":0},[{"@ref":0}]]}]}
             """, new Api<IAssignableApi>(new AssignableApi()), value => Assert.True(value));
+
+    [Fact]
+    public Task ArrayListPreservesCallsAndRepeatedReferences() =>
+        CheckExecution<ArrayList>("""
+            {"@steps":[{"@func":"GetDetail"},{"@func":"Legacy","@args":[[
+                {"@ref":0},{"@func":"Inspect","@args":[{}]},{"@ref":0}
+            ]]}]}
+            """, items =>
+        {
+            Assert.IsType<NumberedItem>(items[0]);
+            Assert.IsType<JsonObject>(items[1]);
+            Assert.Same(items[0], items[2]);
+        });
+
+    [Fact]
+    public Task NumericResultsWidenForReferencesAndNestedCalls() =>
+        CheckExecution<double>("""
+            {"@steps":[
+                {"@func":"Set","@args":[49]},
+                {"@func":"Sqrt","@args":[{"@func":"Long","@args":[{"@ref":0}]}]}
+            ]}
+            """, value => Assert.Equal(7, value));
+
+    [Fact]
+    public void CollectionResultsWidenWithoutRoundingThroughJson()
+    {
+        const float input = 0.1f;
+        var values = (double?[])Api.BindCollection(typeof(double?[]), [input, null]);
+        Assert.Equal((double)input, values[0]);
+        Assert.Null(values[1]);
+        Assert.Throws<ProgramException>(() => Api.BindCollection(typeof(int[]), [1L]));
+        Assert.Throws<ProgramException>(() => Api.BindResult(typeof(int), "1"));
+    }
+
+    [Fact]
+    public async Task JsonNodeResultsBindToCompatibleParameterContracts()
+    {
+        await CheckExecution<ProgramEntry>("""
+            {"@steps":[
+                {"@func":"Inspect","@args":[{"Count":1,"Revision":83}]},
+                {"@func":"Read","@args":[{"@ref":0}]}
+            ]}
+            """, entry => Assert.Equal(83, entry.Revision));
+        await CheckExecution<int[]>("""
+            {"@steps":[{"@func":"Numbers","@args":[{"@func":"Rows","@args":[[1,2]]}]}]}
+            """, values => Assert.Equal([1, 2], values));
+    }
+
+    [Fact]
+    public Task AnAssignableJsonNodeKeepsItsIdentityWhenBoundToJsonObject() =>
+        CheckExecution<JsonObject[]>("""
+            {"@steps":[
+                {"@func":"Document","@args":[{"value":1}]},
+                {"@func":"Objects","@args":[[{"@ref":0},{"@func":"Inspect","@args":[{"@ref":0}]}]]}
+            ]}
+            """, values => Assert.Same(values[0], values[1]));
 
     [Fact]
     public async Task ScalarParametersUseTheirDeclaredJsonContract()
@@ -579,6 +642,11 @@ public class TestNullableProgram
     [InlineData("Set", "1.7")]
     [InlineData("Set", "2147483648")]
     [InlineData("Set", "\"123\"")]
+    [InlineData("Set", """{"@func":"Sqrt","@args":[4]}""")]
+    [InlineData("Set", """{"@func":"Inspect","@args":[{}]}""")]
+    [InlineData("Read", """{"@func":"Rows","@args":[[]]}""")]
+    [InlineData("Numbers", """[{"@func":"Long","@args":[1]}]""")]
+    [InlineData("Objects", """[{"@func":"Rows","@args":[[]]}]""")]
     [InlineData("Optional", "null")]
     [InlineData("Optional", "1.7")]
     [InlineData("Dates", """["not a date"]""")]
