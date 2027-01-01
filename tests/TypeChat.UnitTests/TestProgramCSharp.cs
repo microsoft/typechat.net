@@ -93,6 +93,29 @@ public class TestProgramCSharp : ProgramTest
         Assert.Equal(28, (int)compiled.Value.Run(new MixedRankApi()));
     }
 
+    // The constraint is in TypeChat.TestLib, not the assembly declaring this API.
+    public sealed class Customer : Person { }
+    public sealed class Envelope<T> where T : Person
+    {
+        public T Value { get; set; }
+    }
+
+    public sealed class ConstrainedApi
+    {
+        public int Age(Envelope<Customer> customer) => customer.Value.Age;
+    }
+
+    [Fact]
+    public void ConstructedSignatureReferencesItsExternalConstraint()
+    {
+        using var program = Json.Parse<Program>("""
+            {"@steps":[{"@func":"Age","@args":[{"Value":{"Age":32}}]}]}
+            """);
+        var compiled = CSharpProgramCompiler.Compile(program, typeof(ConstrainedApi));
+        Assert.True(compiled.Success, compiled.Message);
+        Assert.Equal(32, (int)compiled.Value.Run(new ConstrainedApi()));
+    }
+
     [Theory]
     [MemberData(nameof(GetMathPrograms))]
     public void TestMath(string source, double expectedResult)

@@ -7,6 +7,8 @@ namespace Microsoft.TypeChat.CSharp;
 /// </summary>
 public class AssemblyReferences : HashSet<string>
 {
+    private readonly HashSet<Type> _signatureTypes = new();
+
     public AssemblyReferences() { }
 
     /// <summary>
@@ -30,12 +32,37 @@ public class AssemblyReferences : HashSet<string>
 
     internal void AddSignatureType(Type type)
     {
+        // Self-referential constraints such as IComparable<T> form cycles.
+        if (!_signatureTypes.Add(type))
+        {
+            return;
+        }
         if (type.HasElementType)
         {
             AddSignatureType(type.GetElementType());
             return;
         }
+        if (type.IsGenericParameter)
+        {
+            foreach (var constraint in type.GetGenericParameterConstraints())
+            {
+                AddSignatureType(constraint);
+            }
+            return;
+        }
         Add(type);
+        if (type.BaseType is { } parent)
+        {
+            AddSignatureType(parent);
+        }
+        foreach (var contract in type.GetInterfaces())
+        {
+            AddSignatureType(contract);
+        }
+        if (type.IsConstructedGenericType)
+        {
+            AddSignatureType(type.GetGenericTypeDefinition());
+        }
         foreach (var argument in type.GetGenericArguments())
         {
             AddSignatureType(argument);
