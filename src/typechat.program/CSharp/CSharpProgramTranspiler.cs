@@ -170,35 +170,33 @@ public class CSharpProgramTranspiler
 
         for (int i = 0; i < expressions.Length; ++i)
         {
-            ParameterInfo param = paramsInfo[i];
-
             if (i > 0) { writer.ArgSep(); }
-            if (param.ParameterType.RequiresJsonBinding(expressions[i]))
-            {
-                string node = CompileJsonNode(expressions[i]);
-                CastFromJsonNode(writer, expressions[i] is ValueExpr ? $"(JsonNode)({node})" : node, param.ParameterType);
-                continue;
-            }
-            switch (expressions[i])
-            {
-                default:
-                    writer.Append(Compile(expressions[i]));
-                    break;
+            writer.Append(CompileArgument(expressions[i], paramsInfo[i].ParameterType));
+        }
+    }
 
-                case ArrayExpr arrayExpr:
-                    writer.Append(Compile(arrayExpr, param.ParameterType.GetElementType()));
-                    break;
-
-                case ObjectExpr objExpr:
-                    var jsonObjExpr = Compile(objExpr);
-                    if (!param.CanBeDeserialized())
-                    {
-                        // Can't deserialize an object to a primitive type
-                        ProgramException.ThrowTypeMismatch(function, param, objExpr.Type);
-                    }
-                    CastFromJsonNode(writer, jsonObjExpr, param.ParameterType);
-                    break;
-            }
+    private string CompileArgument(Expression expression, Type type)
+    {
+        switch (type.BindingFor(expression, out var element))
+        {
+            case ArgumentBinding.Json:
+                string node = CompileJsonNode(expression);
+                if (expression is ValueExpr)
+                {
+                    node = $"(JsonNode)({node})";
+                }
+                if (type == typeof(JsonNode))
+                {
+                    return node;
+                }
+                string target = CSharpLang.TypeName(type);
+                return $"({target})JsonSerializer.Deserialize({node}, typeof({target}), {ArgumentOptions})";
+            case ArgumentBinding.Collection:
+                string items = string.Join(", ", ((ArrayExpr)expression).Value.Select(item => CompileArgument(item, element)));
+                string collection = CSharpLang.TypeName(type);
+                return $"({collection}){CSharpLang.TypeName(typeof(Api))}.{nameof(Api.BindCollection)}(typeof({collection}), new object[] {{ {items} }})";
+            default:
+                return Compile(expression);
         }
     }
 
@@ -219,7 +217,7 @@ public class CSharpProgramTranspiler
                 return Compile(value);
 
             case ArrayExpr array:
-                return Compile(array, null);
+                return $"new object[] {{ {string.Join(", ", array.Value.Select(item => Compile(item)))} }}";
 
             case ObjectExpr obj:
                 return Compile(obj);
@@ -252,31 +250,6 @@ public class CSharpProgramTranspiler
             ProgramException.ThrowInvalidResultRef(resultRef.Ref, _resultTypes.Count);
         }
         return ResultVar(resultRef.Ref);
-    }
-
-    private string Compile(ArrayExpr arrayExpr, Type? itemType)
-    {
-        var (sw, writer) = BeginBlock();
-        writer.BeginArray(itemType is null ? CSharpLang.Types.Dynamic : CSharpLang.TypeName(itemType));
-        for (int i = 0; i < arrayExpr.Value.Length; ++i)
-        {
-            if (i > 0) { writer.ArgSep(); }
-            var item = arrayExpr.Value[i];
-            if (item is ArrayExpr array && itemType?.IsArray == true)
-            {
-                writer.Append(Compile(array, itemType.GetElementType()));
-            }
-            else if (item is ObjectExpr obj && itemType is not null)
-            {
-                CastFromJsonNode(writer, Compile(obj), itemType);
-            }
-            else
-            {
-                writer.Append(Compile(item));
-            }
-        }
-        writer.EndArray();
-        return EndBlock(sw, writer, false);
     }
 
     /// <summary>
@@ -339,20 +312,6 @@ public class CSharpProgramTranspiler
         // Inferred T preserves the API's declared type for both calls and step variables.
         string typeArgument = resultType.UseDeclaredContract() ? "" : "<object>";
         return $"JsonSerializer.SerializeToNode{typeArgument}({value}, {ArgumentOptions})";
-    }
-
-    private void CastFromJsonNode(CSharpWriter writer, string jsonObj, Type type)
-    {
-        if (type.IsJsonObject())
-        {
-            writer.Append(jsonObj);
-        }
-        else
-        {
-            string targetType = CSharpLang.TypeName(type);
-            writer.Cast(targetType);
-            writer.StaticCall("JsonSerializer.Deserialize", jsonObj, CSharpLang.TypeOf(targetType), ArgumentOptions);
-        }
     }
 
     private string ResultVar(int resultNumber) => ResultVarPrefix + (resultNumber + 1);

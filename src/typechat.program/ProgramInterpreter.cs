@@ -116,13 +116,29 @@ public class ProgramInterpreter
         {
             for (int i = 0; i < args.Length; ++i)
             {
-                if (parameters[i].ParameterType.RequiresJsonBinding(call.Args[i]))
-                {
-                    args[i] = ToJsonNode(call.Args[i], (object?)args[i]);
-                }
+                args[i] = BindArgument(call.Args[i], (object?)args[i], parameters[i].ParameterType);
             }
         }
         return args;
+    }
+
+    private object? BindArgument(Expression expression, object? value, Type type)
+    {
+        switch (type.BindingFor(expression, out var element))
+        {
+            case ArgumentBinding.Json:
+                return ToJsonNode(expression, value);
+            case ArgumentBinding.Collection:
+                var array = (ArrayExpr)expression;
+                var items = (object?[])value;
+                for (int i = 0; i < items.Length; i++)
+                {
+                    items[i] = BindArgument(array.Value[i], items[i], element);
+                }
+                return Api.BindCollection(type, items);
+            default:
+                return value;
+        }
     }
 
     private dynamic Eval(Expression expr)

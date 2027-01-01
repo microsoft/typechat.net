@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Collections.ObjectModel;
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -65,6 +66,8 @@ public class ProgramOrder
     public ProgramEntry Previous { get; set; }
     public ProgramEntry Current { get; set; }
     public Dictionary<string, ProgramEntry> Entries { get; set; }
+    public Dictionary<int, string> Indexed { get; set; }
+    public Dictionary<TestNullableProgram.CustomKey, int> CustomKeys { get; set; }
     public Dictionary<string, byte[]> Files { get; set; }
     [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
     public int Amount { get; set; }
@@ -97,6 +100,14 @@ public interface IEntryProgram
     ProgramColor[] Pick(ProgramColor[] colors);
     List<ProgramEntry> Collect(List<ProgramEntry> entries);
     IEnumerable<CustomItem> Details(IEnumerable<CustomItem> items);
+    int Set(int value);
+    int? Optional(int? value);
+    long Long(long value);
+    decimal Decimal(decimal value);
+    Guid[][] Ids(Guid[][] values);
+    DateTimeOffset[] Dates(DateTimeOffset[] values);
+    bool Formats(Guid? id, char[] flags, Uri[][] locations, TimeSpan[] durations, Version[] versions);
+    Dictionary<Guid, int> ById(Dictionary<Guid, int> values);
 }
 
 public class TestNullableProgram
@@ -155,6 +166,16 @@ public class TestNullableProgram
         public ProgramColor[] Pick(ProgramColor[] colors) => Echo(colors);
         public List<ProgramEntry> Collect(List<ProgramEntry> entries) => Echo(entries);
         public IEnumerable<CustomItem> Details(IEnumerable<CustomItem> items) => Echo(items);
+        public int Set(int value) => Echo(value);
+        public int? Optional(int? value) => Echo(value);
+        public long Long(long value) => Echo(value);
+        public decimal Decimal(decimal value) => Echo(value);
+        public Guid[][] Ids(Guid[][] values) => Echo(values);
+        public DateTimeOffset[] Dates(DateTimeOffset[] values) => Echo(values);
+        public bool Formats(Guid? id, char[] flags, Uri[][] locations, TimeSpan[] durations, Version[] versions) =>
+            Echo(id == Guid.Empty && flags[0] == 'A' && locations[0][0].Host == "example.invalid" &&
+                durations[0] == TimeSpan.FromSeconds(2) && versions[0] == new Version(1, 2));
+        public Dictionary<Guid, int> ById(Dictionary<Guid, int> values) => Echo(values);
 
         private T Echo<T>(T value)
         {
@@ -235,6 +256,10 @@ public class TestNullableProgram
     {
         Item Make();
         bool Match(ItemBase first, IItem second, ItemBase[] items);
+        bool Lists(Item first, List<IItem> views, IReadOnlyList<ItemBase> bases, List<List<IItem>> nested);
+        bool ReadOnly(Item first, ReadOnlyCollection<IItem> views);
+        JsonObject Node();
+        bool Same(JsonObject node, object value);
     }
 
     private sealed class AssignableApi : IAssignableApi
@@ -242,6 +267,12 @@ public class TestNullableProgram
         public Item Make() => new();
         public bool Match(ItemBase first, IItem second, ItemBase[] items) =>
             ReferenceEquals(first, items[0]) && second is Item && items[1] is Item;
+        public bool Lists(Item first, List<IItem> views, IReadOnlyList<ItemBase> bases, List<List<IItem>> nested) =>
+            ReferenceEquals(first, views[0]) && views[1] is Item && ReferenceEquals(first, bases[0]) &&
+            bases[1].GetType() == typeof(ItemBase) && ReferenceEquals(first, nested[0][0]);
+        public bool ReadOnly(Item first, ReadOnlyCollection<IItem> views) => ReferenceEquals(first, views[0]);
+        public JsonObject Node() => new() { ["value"] = 1 };
+        public bool Same(JsonObject node, object value) => ReferenceEquals(node, value);
     }
 
     [Fact]
@@ -251,6 +282,68 @@ public class TestNullableProgram
                 {"@ref":0},{"@func":"Make"},[{"@ref":0},{"@func":"Make"}]
             ]}]}
             """, new Api<IAssignableApi>(new AssignableApi()), value => Assert.True(value));
+
+    [Fact]
+    public Task DirectJsonNodeReferencesPreserveIdentityAsObject() =>
+        CheckExecution<IAssignableApi, bool>("""
+            {"@steps":[{"@func":"Node"},{"@func":"Same","@args":[{"@ref":0},{"@ref":0}]}]}
+            """, new Api<IAssignableApi>(new AssignableApi()), value => Assert.True(value));
+
+    [Fact]
+    public Task CollectionsUseAssignableResultsAndBindOnlyLiterals() =>
+        CheckExecution<IAssignableApi, bool>("""
+            {"@steps":[{"@func":"Make"},{"@func":"Lists","@args":[
+                {"@ref":0},[{"@ref":0},{"@func":"Make"}],[{"@ref":0},{}],[[{"@ref":0}]]
+            ]}]}
+            """, new Api<IAssignableApi>(new AssignableApi()), value => Assert.True(value));
+
+    [Fact]
+    public Task ReadOnlyCollectionsRetainAssignedResults() =>
+        CheckExecution<IAssignableApi, bool>("""
+            {"@steps":[{"@func":"Make"},{"@func":"ReadOnly","@args":[{"@ref":0},[{"@ref":0}]]}]}
+            """, new Api<IAssignableApi>(new AssignableApi()), value => Assert.True(value));
+
+    [Fact]
+    public async Task ScalarParametersUseTheirDeclaredJsonContract()
+    {
+        await CheckExecution<int?>("""{"@steps":[{"@func":"Optional","@args":[1]}]}""",
+            value => Assert.Equal(1, value));
+        await CheckExecution<long>("""{"@steps":[{"@func":"Long","@args":[9007199254740993]}]}""",
+            value => Assert.Equal(9007199254740993L, value));
+        await CheckExecution<decimal>("""{"@steps":[{"@func":"Decimal","@args":[12.1000000000000001]}]}""",
+            value => Assert.Equal(12.1000000000000001m, value));
+    }
+
+    [Fact]
+    public async Task StringBackedScalarsBindInArraysAndDictionaryKeys()
+    {
+        const string guid = "01234567-89ab-cdef-0123-456789abcdef";
+        await CheckExecution<Guid[][]>($$"""{"@steps":[{"@func":"Ids","@args":[[["{{guid}}"]]]}]}""",
+            ids => Assert.Equal(Guid.Parse(guid), Assert.Single(Assert.Single(ids))));
+        await CheckExecution<DateTimeOffset[]>("""
+            {"@steps":[{"@func":"Dates","@args":[["2026-12-01T10:30:00+03:00"]]}]}
+            """, dates => Assert.Equal(TimeSpan.FromHours(3), Assert.Single(dates).Offset));
+        await CheckExecution<bool>("""
+            {"@steps":[{"@func":"Formats","@args":[
+                "00000000-0000-0000-0000-000000000000",["A"],[["https://example.invalid"]],["00:00:02"],["1.2"]
+            ]}]}
+            """, ok => Assert.True(ok));
+        await CheckExecution<Dictionary<Guid, int>>($$"""{"@steps":[{"@func":"ById","@args":[{"{{guid}}":1}]}]}""",
+            map => Assert.Equal(1, map[Guid.Parse(guid)]));
+    }
+
+    [Fact]
+    public async Task UntypedCallbacksRejectEmbeddedFutureReferencesBeforeDispatch()
+    {
+        using var program = Json.Parse<Program>("""
+            {"@steps":[{"@func":"One"},{"@func":"Two","@args":[{"items":[{"@ref":1}]}]}]}
+            """);
+        var interpreter = new ProgramInterpreter();
+        int calls = 0;
+        Assert.Throws<ProgramException>(() => interpreter.Run(program, (_, _) => ++calls));
+        await Assert.ThrowsAsync<ProgramException>(() => interpreter.RunAsync(program, (_, _) => Task.FromResult<dynamic>(++calls)));
+        Assert.Equal(0, calls);
+    }
 
     [Fact]
     public Task ArrayArgumentsValidateMembersOfEachObject() =>
@@ -402,13 +495,35 @@ public class TestNullableProgram
             writer.WriteStringValue("ready");
     }
 
+    [JsonConverter(typeof(KeyConverter))]
+    public readonly record struct CustomKey(string Text);
+
+    public sealed class KeyConverter : JsonConverter<CustomKey>
+    {
+        public static int Reads { get; set; }
+
+        public override CustomKey ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            Reads++;
+            return new CustomKey(reader.GetString());
+        }
+
+        public override CustomKey Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            throw new NotSupportedException();
+
+        public override void Write(Utf8JsonWriter writer, CustomKey value, JsonSerializerOptions options) =>
+            throw new NotSupportedException();
+    }
+
     [Fact]
     public async Task PreflightRespectsNumberHandlingAndDefersCustomReads()
     {
         CodeConverter.Reads = 0;
+        KeyConverter.Reads = 0;
         await CheckExecution<ProgramOrder>("""
             {"@steps":[{"@func":"Order","@args":[{
-                "Amount":"5","Quantities":["1",2],"Code":"ready","Entries":{"one":{"Count":null}}
+                "Amount":"5","Quantities":["1",2],"Code":"ready","Entries":{"one":{"Count":null}},
+                "Indexed":{"-1":"ok"},"CustomKeys":{"custom":7}
             }]}]}
             """, order =>
         {
@@ -416,8 +531,11 @@ public class TestNullableProgram
             Assert.Equal([1, 2], order.Quantities);
             Assert.Equal(7, order.Code);
             Assert.Null(order.Entries["one"].Count);
+            Assert.Equal("ok", order.Indexed[-1]);
+            Assert.Equal(7, order.CustomKeys[new CustomKey("custom")]);
         });
         Assert.Equal(4, CodeConverter.Reads);
+        Assert.Equal(4, KeyConverter.Reads);
     }
 
     [Fact]
@@ -450,6 +568,20 @@ public class TestNullableProgram
 
     [Theory]
     [InlineData("Inspect", "[1]")]
+    [InlineData("Inspect", """{"nested":[{"@ref":1}]}""")]
+    [InlineData("Sequence", """[{"@ref":2}]""")]
+    [InlineData("Untyped", """{"@func":"Inspect","@args":[{"x":{"@ref":3}}]}""")]
+    [InlineData("Order", """{"Names":1}""")]
+    [InlineData("Order", """{"Indexed":{"bad":"value"}}""")]
+    [InlineData("ById", """{"invalid":2}""")]
+    [InlineData("Read", "\"wrong shape\"")]
+    [InlineData("Collect", "\"wrong shape\"")]
+    [InlineData("Set", "1.7")]
+    [InlineData("Set", "2147483648")]
+    [InlineData("Set", "\"123\"")]
+    [InlineData("Optional", "null")]
+    [InlineData("Optional", "1.7")]
+    [InlineData("Dates", """["not a date"]""")]
     [InlineData("Rows", """{"note":1}""")]
     [InlineData("Collect", """["not an entry"]""")]
     [InlineData("Collect", """{"Count":1}""")]

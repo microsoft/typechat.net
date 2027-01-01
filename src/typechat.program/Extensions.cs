@@ -1,8 +1,8 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
-using System.Text.Json.Serialization.Metadata;
-
 namespace Microsoft.TypeChat;
+
+internal enum ArgumentBinding { Direct, Json, Collection }
 
 internal static class Extensions
 {
@@ -11,64 +11,26 @@ internal static class Extensions
         return (typeof(Task)).IsAssignableFrom(returnType.ParameterType);
     }
 
-    internal static bool IsJsonObject(this Type type)
+    internal static ArgumentBinding BindingFor(this Type type, Expression expression, out Type? element)
     {
-        return type.IsAssignableFrom(typeof(JsonObject));
+        element = null;
+        if (expression is FunctionCall or ResultReference ||
+            (type.IsAssignableFrom(expression.Type) && !type.IsNullableValueType()))
+        {
+            return ArgumentBinding.Direct;
+        }
+        // JSON round trips would erase the identity and runtime type of CLR
+        // results. Results embedded in object literals still belong to JSON.
+        if (expression is ArrayExpr array && !type.IsJsonDom() && type.IsArrayLike(out element) &&
+            array.Value.Any(ContainsResult))
+        {
+            return ArgumentBinding.Collection;
+        }
+        return ArgumentBinding.Json;
     }
 
-    // Keep already compatible arrays and direct function results as CLR values.
-    // Other collections and JSON DOM types need the evaluated literal as JSON.
-    internal static bool RequiresJsonBinding(this Type type, Expression expression)
-    {
-        if (expression is FunctionCall or ResultReference)
-        {
-            return false;
-        }
-        if ((type.GetNullableValueType() ?? type).IsJsonDom() || type == typeof(byte[]))
-        {
-            return true;
-        }
-        if (expression is not ArrayExpr || type.IsAssignableFrom(typeof(object[])))
-        {
-            return false;
-        }
-        while (type.IsArray)
-        {
-            type = type.GetElementType();
-        }
-        return type.IsJsonDom() || type.IsArrayLike(out _) || type.IsNullableValueType() ||
-            type.IsEnum || (type.IsNumber() && type != typeof(double));
-    }
-
-    /// <summary>
-    /// Two types can be implicitly the same due to (a) equality (b) casting
-    /// </summary>
-    internal static bool IsConvertibleFrom(this ParameterInfo param, Type fromType)
-    {
-        return (param.ParameterType == fromType || param.ParameterType.IsObject() ||
-               param.ParameterType.IsPrimitive && fromType.IsPrimitive);
-    }
-
-    internal static bool CanBeDeserialized(this ParameterInfo param)
-    {
-        return (!param.ParameterType.IsPrimitive &&
-                !param.ParameterType.IsString());
-    }
-
-    internal static bool IsMatchingType(this ParameterInfo param, Expression argument)
-    {
-        Type expectedType = param.ParameterType;
-        if (expectedType.IsAssignableFrom(argument.Type) || expectedType.RequiresJsonBinding(argument))
-        {
-            return true;
-        }
-        if (argument is ArrayExpr)
-        {
-            return expectedType.IsArrayLike(out _);
-        }
-        return argument is ObjectExpr && JsonProgramConvertor.ArgumentOptions.GetTypeInfo(expectedType).Kind is
-            JsonTypeInfoKind.Object or JsonTypeInfoKind.Dictionary;
-    }
+    private static bool ContainsResult(Expression expression) =>
+        expression is FunctionCall or ResultReference || expression is ArrayExpr array && array.Value.Any(ContainsResult);
 
     internal static string Stringify<T>(this T value)
     {

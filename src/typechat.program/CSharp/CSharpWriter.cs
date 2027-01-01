@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Globalization;
 using Microsoft.CodeAnalysis.CSharp;
 
 namespace Microsoft.TypeChat.CSharp;
@@ -78,7 +79,7 @@ internal class CSharpLang : CodeLanguage
 
     public static string Double(double value)
     {
-        return value.ToString();
+        return value.ToString("R", CultureInfo.InvariantCulture) + "D";
     }
 
     public static class Operators

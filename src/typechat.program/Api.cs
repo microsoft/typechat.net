@@ -130,17 +130,17 @@ public class Api
 
     private dynamic ConvertObject(dynamic arg, Type expectedType)
     {
-        if (arg is JsonNode node)
+        if (arg is null && expectedType.IsValueType && !expectedType.IsNullableValueType())
         {
-            if (expectedType.IsJsonDom() && expectedType.IsInstanceOfType(node))
-            {
-                return node;
-            }
-            return JsonSerializer.Deserialize(node, expectedType, ArgumentOptions);
+            throw new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Expected {expectedType.Name}, got null.");
         }
-        if (expectedType.IsInstanceOfType((object)arg))
+        if (arg is null || expectedType.IsInstanceOfType((object)arg))
         {
             return arg;
+        }
+        if (arg is JsonNode node)
+        {
+            return JsonSerializer.Deserialize(node, expectedType, ArgumentOptions);
         }
         Type argType = arg.GetType();
         if (expectedType.IsArray != argType.IsArray)
@@ -166,6 +166,75 @@ public class Api
             convertedArray.SetValue(value, i);
         }
         return convertedArray;
+    }
+
+    /// <summary>
+    /// Bind a program collection containing evaluated calls or references. Used by
+    /// the interpreter, expression compiler and generated C#.
+    /// </summary>
+    public static object BindCollection(Type collectionType, object?[] items)
+    {
+        ArgumentVerify.ThrowIfNull(collectionType, nameof(collectionType));
+        ArgumentVerify.ThrowIfNull(items, nameof(items));
+        if (!collectionType.IsArrayLike(out Type element) || collectionType.IsJsonDom() ||
+            (collectionType.IsArray && collectionType.GetArrayRank() != 1))
+        {
+            throw new ArgumentException($"Expected an array or collection type, got {collectionType}.", nameof(collectionType));
+        }
+
+        Array values = Array.CreateInstance(element, items.Length);
+        for (int i = 0; i < items.Length; i++)
+        {
+            object? value = items[i];
+            if (value is not null && !element.IsInstanceOfType(value))
+            {
+                var node = value as JsonNode ?? JsonNodeEx.ToJsonNode(value);
+                value = JsonSerializer.Deserialize(node, element, ArgumentOptions);
+            }
+            if (value is null && element.IsValueType && !element.IsNullableValueType())
+            {
+                throw new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Expected {element.Name} at index {i}.");
+            }
+            values.SetValue(value, i);
+        }
+        if (collectionType.IsArray)
+        {
+            return values;
+        }
+        if (collectionType.IsInterface)
+        {
+            Type list = typeof(List<>).MakeGenericType(element);
+            Type set = typeof(HashSet<>).MakeGenericType(element);
+            if (collectionType.IsAssignableFrom(list))
+            {
+                collectionType = list;
+            }
+            else if (collectionType.IsAssignableFrom(set))
+            {
+                collectionType = set;
+            }
+        }
+        Type enumerable = typeof(IEnumerable<>).MakeGenericType(element);
+        if (collectionType.GetConstructor([enumerable]) is { } constructor)
+        {
+            return constructor.Invoke([values]);
+        }
+        Type collection = typeof(ICollection<>).MakeGenericType(element);
+        if (collection.IsAssignableFrom(collectionType) && ArgumentOptions.GetTypeInfo(collectionType).CreateObject is { } create)
+        {
+            object result = create();
+            var add = collection.GetMethod(nameof(ICollection<object>.Add));
+            foreach (var item in values)
+            {
+                add.Invoke(result, [item]);
+            }
+            return result;
+        }
+        if (collectionType.GetConstructor([typeof(IList<>).MakeGenericType(element)]) is { } wrapper)
+        {
+            return wrapper.Invoke([values]);
+        }
+        throw new NotSupportedException($"Cannot construct {collectionType} from program results.");
     }
 
     private void NotifyCall(string name, dynamic[] args, dynamic result)

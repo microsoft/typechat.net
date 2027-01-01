@@ -143,7 +143,8 @@ public class ProgramCompiler
                 return Compile(value);
 
             case ArrayExpr array:
-                return Compile(array);
+                return LinqExpression.NewArrayInit(typeof(object),
+                    array.Value.Select(item => LinqExpression.Convert(Compile(item), typeof(object))));
 
             case ObjectExpr obj:
                 return Compile(obj);
@@ -152,7 +153,7 @@ public class ProgramCompiler
         return null;
     }
 
-    private LinqExpression[]? CompileArgs(FunctionCall call, ParameterInfo[] paramsInfo)
+    private LinqExpression[] CompileArgs(FunctionCall call, ParameterInfo[] paramsInfo)
     {
         Expression[] expressions = call.Args;
         if (paramsInfo.Length != expressions.Length)
@@ -163,82 +164,29 @@ public class ProgramCompiler
         LinqExpression[] args = new LinqExpression[expressions.Length];
         for (int i = 0; i < expressions.Length; ++i)
         {
-            ParameterInfo param = paramsInfo[i];
-            if (param.ParameterType.RequiresJsonBinding(expressions[i]))
-            {
-                args[i] = CastFromJsonNode(CompileJsonNode(expressions[i]), param.ParameterType);
-                continue;
-            }
-            switch (expressions[i])
-            {
-                default:
-                    args[i] = Compile(expressions[i]);
-                    break;
-
-                case ValueExpr valueExpr:
-                    Type valueType = valueExpr.Type;
-                    if (!param.IsConvertibleFrom(valueType))
-                    {
-                        ProgramException.ThrowTypeMismatch(call, param, valueExpr.Type);
-                    }
-                    LinqExpression value = Compile(valueExpr);
-                    if (param.ParameterType != valueExpr.Type)
-                    {
-                        value = LinqExpression.Convert(value, param.ParameterType);
-                    }
-                    args[i] = value;
-                    break;
-
-                case ArrayExpr arrayExpr:
-                    args[i] = Compile(
-                        arrayExpr,
-                        param.ParameterType.IsArray ?
-                        param.ParameterType.GetElementType() :
-                        null);
-                    break;
-
-                case ObjectExpr objExpr:
-                    Type objType = objExpr.Type;
-                    if (!param.CanBeDeserialized())
-                    {
-                        // Can't deserialize an object to a primitive type
-                        ProgramException.ThrowTypeMismatch(call, param, objType);
-                    }
-                    var jsonObjExpr = Compile(objExpr);
-                    args[i] = CastFromJsonNode(jsonObjExpr, param.ParameterType);
-                    break;
-            }
+            args[i] = CompileArgument(expressions[i], paramsInfo[i].ParameterType);
         }
         return args;
     }
 
-    private LinqExpression[] Compile(Expression[] expressions, Type? itemType = null)
+    private LinqExpression CompileArgument(Expression expression, Type type)
     {
-        LinqExpression[] items = new LinqExpression[expressions.Length];
-        for (int i = 0; i < expressions.Length; ++i)
+        switch (type.BindingFor(expression, out var element))
         {
-            if (expressions[i] is ArrayExpr array && itemType?.IsArray == true)
-            {
-                items[i] = Compile(array, itemType.GetElementType());
-                continue;
-            }
-            if (expressions[i] is ValueExpr { ValueType: JsonValueKind.Number } number &&
-                itemType is not null && itemType.IsNumber() && itemType != typeof(double))
-            {
-                items[i] = LinqExpression.Constant(number.Value.Deserialize(itemType), itemType);
-                continue;
-            }
-            items[i] = Compile(expressions[i]);
-            if (itemType is not null)
-            {
-                items[i] = CastFromJsonNode(items[i], itemType);
-            }
-            else if (items[i].Type.IsValueType)
-            {
-                items[i] = LinqExpression.Convert(items[i], typeof(object));
-            }
+            case ArgumentBinding.Json:
+                return CastFromJsonNode(CompileJsonNode(expression), type);
+            case ArgumentBinding.Collection:
+                var array = (ArrayExpr)expression;
+                var values = LinqExpression.NewArrayInit(typeof(object), array.Value.Select(item =>
+                    LinqExpression.Convert(CompileArgument(item, element), typeof(object))));
+                var collection = LinqExpression.Call(typeof(Api), nameof(Api.BindCollection), Type.EmptyTypes,
+                    LinqExpression.Constant(type, typeof(Type)), values);
+                return LinqExpression.Convert(collection, type);
+            default:
+                var direct = Compile(expression);
+                return direct.Type != type && type.IsAssignableFrom(direct.Type)
+                    ? LinqExpression.Convert(direct, type) : direct;
         }
-        return items;
     }
 
     private ConstantExpression Compile(ValueExpr expr)
@@ -258,13 +206,6 @@ public class ProgramCompiler
             case JsonValueKind.Number:
                 return LinqExpression.Constant(expr.Value.GetDouble());
         }
-    }
-
-    private NewArrayExpression Compile(ArrayExpr expr, Type? itemType = null)
-    {
-        LinqExpression[] items = Compile(expr.Value, itemType);
-        itemType ??= typeof(object);
-        return LinqExpression.NewArrayInit(itemType, items);
     }
 
     private ParameterExpression Compile(ResultReference refExpr)

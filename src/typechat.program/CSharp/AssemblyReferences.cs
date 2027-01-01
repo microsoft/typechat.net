@@ -21,6 +21,7 @@ public class AssemblyReferences : HashSet<string>
             typeof(System.Runtime.CompilerServices.DynamicAttribute)
         );
         string runtimeDir = CSharpProgramCompiler.GetRuntimeLocation();
+        Add(runtimeDir, "netstandard.dll");
         Add(runtimeDir, "System.Runtime.dll");
         Add(runtimeDir, "System.Collections.dll");
         Add(runtimeDir, "System.Threading.dll");
