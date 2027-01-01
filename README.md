@@ -62,7 +62,9 @@ Nullable inputs include `| null` in the generated type. The `?` on a property
 name means it may be omitted: `[JsonRequired] public int? Count { get; set; }`
 becomes `Count: number | null`, while an ordinary nullable integer becomes
 `Count?: number | null`. In contrast, DataAnnotations `[Required]` excludes
-`null` on input only. Constructor-bound inputs use the concrete
+`null` on input only. On .NET 8, explicit `[DisallowNull]` input and `[NotNull]`
+result annotations also take precedence for nullable value types.
+Constructor-bound inputs use the concrete
 constructor's annotations, including for objects passed to program APIs in
 arrays. Results use the read annotations on method returns and getters and
 include computed members. A `JsonElement` result can represent JSON `null` even
@@ -82,10 +84,10 @@ the input differs. Call `Clear()` before starting a new schema with the same exp
 
 Non-inline vocabularies reserve their names before generated aliases. If a later
 export needs a name already in use, a suffix distinguishes the TypeScript declarations
-without changing the runtime vocabulary name. An alias keeps the entries it was
-declared with, even when runtime membership checks use a mutable vocabulary.
-Reusing the alias with different entries raises `SchemaException`. Start a new
-schema after changing the entries.
+without changing the runtime vocabulary name. Both inline and aliased named
+vocabularies keep the entries they were declared with, even when runtime
+membership checks use a mutable vocabulary. Reusing the name with different
+entries raises `SchemaException`. Start a new schema after changing the entries.
 
 Registered polymorphic bases use a TypeScript union with the discriminator
 from each declared `System.Text.Json` contract. For example, a subtype
@@ -98,9 +100,10 @@ negative values and aliases. `EnumsAsLiterals` still uses the member names.
 
 The .NET 8 schema target combines nullable reference annotations on collection
 bases and intermediate interfaces with the supplied type arguments. Interface
-annotations are read once per type definition from the matching assembly file.
-The cache does not keep collectible types alive. A declaration without a file
-retains reflection-visible annotations and those available on its base types.
+annotations are cached per type definition after a successful read from the
+matching assembly file. Failed reads can be retried. The cache does not keep
+collectible types alive. A declaration without a file retains reflection-visible
+annotations and those available on its base types.
 Both targets support nullable value types.
 Every line of a `[Comment]` description stays a comment in the generated schema.
 
@@ -294,7 +297,8 @@ Typed object arguments distinguish an omitted member from an explicit `null`.
 For example, omitting `Memo` keeps its initializer, while `{"Memo":null}` clears
 a nullable `Memo`. When a nested function call or `@ref` supplies a member or
 collection element, the program preserves public fields and uses the API's
-declared polymorphic result type to write the JSON discriminator. A reference
+declared polymorphic result type to write the JSON discriminator, including
+when converting an element of a `JsonElement[]` argument. A reference
 embedded in a JSON object gets its own copy of a JSON node, including in untyped
 callbacks. Passing an already assignable node directly preserves its identity.
 
@@ -318,12 +322,16 @@ allow null. For example, a returned `JsonArray` containing `[null, 1]` can bind
 to `int?[]` but not `int[]`. Writing `[null, 1]` directly as a program argument
 is still invalid for either type. When a `JsonArray` or `JsonObject` already
 implements the requested collection or dictionary interface, the program checks
-element or value nullability without copying the node.
+element or value nullability without copying the node. It also checks the contents
+of built-in collections such as `List<T>` and `Dictionary<TKey, TValue>` in place.
+It does not enumerate application-defined collections to validate an assigned result.
 
 The program binds literals to their declared types using `System.Text.Json`
 when conversion is needed, including non-null values for nullable parameters
 and arrays of GUIDs and timestamps. An integer parameter rejects fractional and
-out-of-range literals instead of rounding or truncating them. Program byte arrays
+out-of-range literals instead of rounding or truncating them. Numeric literals in
+`object` arguments and untyped arrays retain their JSON tokens rather than being
+rounded to `double`. Program byte arrays
 use numbers from 0 to 255, including inside lists and objects. Existing base64
 inputs are also accepted.
 
@@ -331,6 +339,9 @@ Before calling the API, the compiler and interpreter check every `@ref` against
 earlier steps, including references nested in objects and arrays. They also check
 scalar and nested literal shapes, required JSON members, built-in dictionary key
 formats, dictionary values, nullability and built-in number handling.
+Known incompatible JSON shapes in object members and dictionary values fail
+before execution. An object literal needs a constructible contract, a registered
+concrete variant, a converter, or a member configured to populate an existing instance.
 When a result needs JSON conversion, the program checks the evaluated JSON
 against the receiving input contract before calling that method. This includes
 results embedded in objects and collections. Keys such as `@func` and `@ref`
@@ -354,7 +365,8 @@ the order of array ranks when passing CLR results between calls: `int[,][]` and
 `int[][,]` are distinct types. If compiling the generated source yourself,
 reference `Microsoft.TypeChat.Program` for the
 shared, read-only `Api.ArgumentOptions` and `Api.BindArgument`. The built-in
-compiler adds the required references automatically.
+compiler includes references for signature types, base classes, interfaces and
+generic constraints.
 
 Argument binding follows the selected schema target. With the .NET 8 schema
 asset, `Api.BindArgument` uses the receiving parameter's annotations to distinguish
