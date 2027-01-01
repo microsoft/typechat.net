@@ -185,7 +185,8 @@ public class Api
     {
         ArgumentVerify.ThrowIfNull(parameter, nameof(parameter));
         Type type = parameter.ParameterType;
-        if (value is not object[] && type.IsInstanceOfType(value))
+        bool assignable = type.IsInstanceOfType(value);
+        if (assignable && (type.IsFreeFormJson() || value is not (object[] or JsonArray or JsonObject)))
         {
             return value;
         }
@@ -194,7 +195,7 @@ public class Api
             return BindResult(type, value);
         }
         var input = new TypeUseContext().Parameter(parameter);
-        if (value is JsonNode node)
+        if (!assignable && value is JsonNode node)
         {
             value = ArgumentLiteralValidator.Deserialize(node, type, input, parameter.Name);
         }

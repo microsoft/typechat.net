@@ -314,7 +314,11 @@ Nested calls and `@ref` results support implicit numeric widening, such as an
 coerce strings to numbers. A `JsonNode` result can bind to a compatible JSON
 contract, such as a `JsonObject` passed to a typed object parameter.
 When a call returns `null`, the receiving parameter or collection element must
-allow null. This differs from writing a standalone `null` literal in a program.
+allow null. For example, a returned `JsonArray` containing `[null, 1]` can bind
+to `int?[]` but not `int[]`. Writing `[null, 1]` directly as a program argument
+is still invalid for either type. When a `JsonArray` or `JsonObject` already
+implements the requested collection or dictionary interface, the program checks
+element or value nullability without copying the node.
 
 The program binds literals to their declared types using `System.Text.Json`
 when conversion is needed, including non-null values for nullable parameters
@@ -334,8 +338,10 @@ in returned JSON are data, not new program instructions. A producer can run
 before its invalid result is rejected; the receiving method does not run.
 Application converters read values only at execution.
 Non-nullable and `[Required]` input members reject null. An `object`, `JsonElement`
-or `JsonNode` argument can contain `{"items":[null]}` but not `[[null]]`.
+or `JsonNode` argument literal can contain `{"items":[null]}` but not `[[null]]`.
 `JsonObject` and `JsonArray` retain their object and array shapes.
+When binding a serialized result, the program ignores output-only members such
+as computed getters, even if they return `null`. They are not writable inputs.
 A getter-only collection configured with
 `JsonObjectCreationHandling.Populate` can accept nullable elements without
 allowing the collection to be replaced with `null`. Standalone null arguments

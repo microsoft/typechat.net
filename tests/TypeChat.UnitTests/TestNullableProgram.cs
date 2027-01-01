@@ -14,6 +14,7 @@ public class ProgramEntry
 {
     [JsonPropertyName("memo")]
     public string? Memo { get; set; } = "initial";
+    public string? Display => Memo;
     public string? Omitted { get; set; } = "initial";
     [JsonRequired] public int? Count { get; set; } = 1;
     public int? Revision = 1;
@@ -95,6 +96,9 @@ public interface IEntryProgram
     JsonObject[] Objects(JsonObject[] values);
     JsonNode Document(JsonNode value);
     JsonArray Rows(JsonArray values);
+    JsonArray NullableRow();
+    IDictionary<string, JsonNode> NodeMap(IDictionary<string, JsonNode> values);
+    bool SameViews(JsonArray row, IEnumerable<object?> items, JsonObject obj, IDictionary<string, JsonNode?> map);
     object Untyped(object value);
     JsonElement Element(JsonElement value);
     JsonElement[] Elements(JsonElement[] values);
@@ -172,6 +176,10 @@ public class TestNullableProgram
         public JsonObject[] Objects(JsonObject[] values) => Echo(values);
         public JsonNode Document(JsonNode value) => Echo(value);
         public JsonArray Rows(JsonArray values) => Echo(values);
+        public JsonArray NullableRow() => Echo(new JsonArray(null, 1));
+        public IDictionary<string, JsonNode> NodeMap(IDictionary<string, JsonNode> values) => Echo(values);
+        public bool SameViews(JsonArray row, IEnumerable<object?> items, JsonObject obj, IDictionary<string, JsonNode?> map) =>
+            ReferenceEquals(row, items) && ReferenceEquals(obj, map);
         public object Untyped(object value) => Echo(value);
         public JsonElement Element(JsonElement value) => Echo(value);
         public JsonElement[] Elements(JsonElement[] values) => Echo(values);
@@ -394,6 +402,11 @@ public class TestNullableProgram
     [InlineData("""{"@func":"Inspect","@args":[{"@func":"NoObject"}]}""", "value")]
     [InlineData("""{"@func":"Collect","@args":[[{"@func":"NoObject"}]]}""", "entries[0]")]
     [InlineData("""{"@func":"Sequence","@args":[[{"@func":"NoObject"}]]}""", "values[0]")]
+    [InlineData("""{"@func":"Numbers","@args":[{"@func":"NullableRow"}]}""", "values[0]")]
+    [InlineData("""{"@func":"NullableRow"},{"@func":"Sequence","@args":[{"@ref":0}]}""", "values[0]")]
+    [InlineData("""{"@func":"Inspect","@args":[{"key":null}]},{"@func":"NodeMap","@args":[{"@ref":0}]}""", "values.key")]
+    [InlineData("""{"@func":"NodeMap","@args":[{"key":{"@func":"NoObject"}}]}""", "values.key")]
+    [InlineData("""{"@func":"Inspect","@args":[{"Names":null}]},{"@func":"Order","@args":[{"@ref":0}]}""", "order.Names")]
     public async Task InvalidEvaluatedJsonStopsBeforeTheReceivingCall(string steps, string path)
     {
         var implementation = new EntryProgram();
@@ -428,6 +441,22 @@ public class TestNullableProgram
                 {"@func":"Save","@args":[[{"@ref":0}]]}
             ]}
             """, entries => Assert.Null(Assert.Single(entries)));
+
+    [Fact]
+    public Task ReturnedJsonArraysUseTheReceivingElementNullability() =>
+        CheckExecution<int?[]>("""
+            {"@steps":[{"@func":"NullableRow"},{"@func":"OptionalNumbers","@args":[{"@ref":0}]}]}
+            """, values => Assert.Equal(new int?[] { null, 1 }, values));
+
+    [Fact]
+    public Task NullableCollectionViewsKeepTheOriginalJsonNodes() =>
+        CheckExecution<bool>("""
+            {"@steps":[
+                {"@func":"NullableRow"},
+                {"@func":"Inspect","@args":[{"key":null}]},
+                {"@func":"SameViews","@args":[{"@ref":0},{"@ref":0},{"@ref":1},{"@ref":1}]}
+            ]}
+            """, same => Assert.True(same));
 
     [Fact]
     public Task EvaluatedMapsKeepTheReceivingParametersNullableValues() =>
@@ -893,25 +922,28 @@ public class TestNullableProgram
             """, order => Assert.Equal(["initial", null, "last"], order.Names));
 
     [Fact]
-    public Task EmbeddedResultsAndReferencesPreservePublicFields() =>
+    public Task EmbeddedResultsPreservePublicFieldsAndIgnoreComputedNulls() =>
         CheckExecution<ProgramOrder>("""
             {"@steps":[
-                {"@func":"Read","@args":[{"Count":1,"Revision":37}]},
+                {"@func":"Read","@args":[{"Count":1,"memo":null,"Revision":37}]},
                 {"@func":"Order","@args":[{
                     "Previous":{"@ref":0},
-                    "Current":{"@func":"Read","@args":[{"Count":2,"Revision":null}]}
+                    "Current":{"@func":"Read","@args":[{"Count":2,"memo":null,"Revision":null}]}
                 }]}
             ]}
             """, order =>
         {
             Assert.Equal(37, order.Previous.Revision);
             Assert.Null(order.Current.Revision);
+            Assert.Null(order.Previous.Memo);
+            Assert.Null(order.Current.Memo);
         });
 
     [Theory]
     [InlineData("null")]
     [InlineData("""{"Count":1,"Id":null}""")]
     [InlineData("""{"Count":1,"Title":null}""")]
+    [InlineData("""{"Count":1,"Display":null}""")]
     [InlineData("""{"Count":1,"Category":null}""")]
     [InlineData("""{"Count":1,"Unknown":null}""")]
     [InlineData("""{"Count":1,"Names":["value",null]}""")]

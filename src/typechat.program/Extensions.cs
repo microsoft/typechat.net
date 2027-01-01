@@ -37,6 +37,7 @@ internal static class Extensions
     // A compatible CLR signature alone cannot rule out a null result.
     internal static bool NeedsBinding(this Type target, Expression argument, Type source) =>
         !target.IsAssignableFrom(source) ||
+        (argument is ObjectExpr && !target.IsFreeFormJson()) ||
         ((!target.IsValueType || target.IsNullableValueType()) && argument is FunctionCall or ResultReference or ArrayExpr);
 
     internal static bool CanBindResult(this Type target, Type source, bool collectionItem = false)

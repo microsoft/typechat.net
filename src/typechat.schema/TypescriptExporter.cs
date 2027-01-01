@@ -688,7 +688,7 @@ public class TypescriptExporter : TypeExporter<Type>
         return true;
     }
 
-    private static bool IsOutput(JsonPropertyInfo property) =>
+    internal static bool IsOutput(JsonPropertyInfo property) =>
         property.Get is not null && property.AttributeProvider is MemberInfo member &&
         member.GetCustomAttribute<JsonIgnoreAttribute>()?.Condition != JsonIgnoreCondition.WhenWriting;
 
@@ -721,16 +721,16 @@ public class TypescriptExporter : TypeExporter<Type>
         return members;
     }
 
-    private static bool CanAssign(JsonPropertyInfo property) =>
+    internal static bool CanAssign(JsonPropertyInfo property) =>
         property.Set is not null || (property.Get is not null && property.AssociatedParameter is not null);
 
-    internal static bool IsInput(JsonPropertyInfo property, JsonTypeInfo contract, bool allowPopulate = true)
+    internal static bool IsInput(JsonPropertyInfo property, JsonTypeInfo contract)
     {
         if (CanAssign(property))
         {
             return true;
         }
-        if (!allowPopulate || property.Get is null ||
+        if (property.Get is null ||
             (property.ObjectCreationHandling ?? contract.PreferredPropertyObjectCreationHandling) != JsonObjectCreationHandling.Populate ||
             property.PropertyType.IsValueType)
         {
