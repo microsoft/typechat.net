@@ -35,6 +35,24 @@ public class TestProgramInterpreter : ProgramTest
         Assert.Equal(expectedResult, result);
     }
 
+    [Fact]
+    public async Task TaskWithoutResultCompletesBeforeFollowingSteps()
+    {
+        var api = new Api<IAsyncService>(new EmojiApi());
+        var completed = new List<object?>();
+        api.CallCompleted += (_, _, result) => completed.Add(result);
+        using var program = Json.Parse<Program>("""
+            {"@steps":[
+                {"@func":"DoWork","@args":["first",{}]},
+                {"@func":"Transform","@args":["second"]},
+                {"@func":"Transform","@args":[{"@ref":1}]}
+            ]}
+            """);
+        object result = await program.RunAsync(api);
+        Assert.Collection(completed, value => Assert.Null(value), value => Assert.IsType<string>(value),
+            value => Assert.Equal(result, value));
+    }
+
     [Theory]
     [MemberData(nameof(GetStringPrograms))]
     public void Test_String(string source, string expectedResult)

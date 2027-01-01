@@ -284,6 +284,12 @@ Program program = await translator.TranslateAsync(requestText);
 program.Run(api);
 ```
 
+Use `await program.RunAsync(api)` to interpret calls to `Task` or `Task<T>`
+methods. The synchronous interpreter rejects such calls before running any steps,
+including when the call is nested. Synchronous methods on the same API still work.
+The expression-tree compiler resolves task results before using them. A plain
+`Task` completes its step but produces no value for `@ref`.
+
 Typed object arguments distinguish an omitted member from an explicit `null`.
 For example, omitting `Memo` keeps its initializer, while `{"Memo":null}` clears
 a nullable `Memo`. When a nested function call or `@ref` supplies a member or
@@ -330,7 +336,7 @@ allowing the collection to be replaced with `null`. Standalone null arguments
 and null literals in untyped interpreter callbacks remain unsupported.
 
 The experimental [`CSharpProgramCompiler`](./src/typechat.program/CSharp/CSharpProgramCompiler.cs)
-backend is separate from the default expression-tree compiler. It uses qualified
+backend is synchronous only, unlike the default expression-tree compiler. It uses qualified
 C# names for nested and constructed generic argument types. If compiling the generated
 source yourself, reference `Microsoft.TypeChat.Program` for the shared, read-only
 `Api.ArgumentOptions` and the `Api.BindResult` and `Api.BindCollection` helpers.

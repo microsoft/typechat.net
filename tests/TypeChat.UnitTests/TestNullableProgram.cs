@@ -722,6 +722,27 @@ public class TestNullableProgram
         CheckExecution<ProgramOrder>(PolymorphicResults, CheckDetails);
 
     [Fact]
+    public async Task SynchronousInterpreterRejectsNestedAsyncCallsBeforeDispatch()
+    {
+        var implementation = new EntryProgram();
+        var api = new Api<IAsyncEntryProgram>(implementation);
+        using var program = Json.Parse<Program>("""
+            {"@steps":[
+                {"@func":"Order","@args":[{}]},
+                {"@func":"Order","@args":[{"Detail":{"@func":"GetDetail"}}]}
+            ]}
+            """);
+        var error = Assert.Throws<NotSupportedException>(() => program.Run(api));
+        Assert.Contains(nameof(Program.RunAsync), error.Message);
+        Assert.Equal(0, implementation.Calls);
+
+        var order = (ProgramOrder)await program.RunAsync(api);
+        Assert.Equal(37, Assert.IsType<NumberedItem>(order.Detail).Revision);
+        using var sync = Json.Parse<Program>("""{"@steps":[{"@func":"Order","@args":[{}]}]}""");
+        Assert.IsType<ProgramOrder>((object)sync.Run(api));
+    }
+
+    [Fact]
     public async Task EmbeddedAsyncResultsUseTheAwaitedContract()
     {
         using var program = Json.Parse<Program>(PolymorphicResults);

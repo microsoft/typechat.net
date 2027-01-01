@@ -25,6 +25,18 @@ public class TestProgramCSharp : ProgramTest
     }
 
     [Fact]
+    public void LateRegistrationCannotEmitAnUnawaitedCall()
+    {
+        var methods = new ApiTypeInfo();
+        var transpiler = new CSharpProgramTranspiler(typeof(IAsyncService), methods);
+        methods.Add(typeof(IAsyncService).GetMethod(nameof(IAsyncService.Transform)));
+        using var program = Json.Parse<Program>("""
+            {"@steps":[{"@func":"Transform","@args":["first"]},{"@func":"Transform","@args":[{"@ref":0}]}]}
+            """);
+        Assert.Throws<NotSupportedException>(() => transpiler.Compile(program));
+    }
+
+    [Fact]
     public void CompileNestedAndConstructedElementTypes()
     {
         using var program = Json.Parse<Program>("""

@@ -89,8 +89,16 @@ public class Api
         }
 
         dynamic[] callArgs = CreateCallArgs(name, args, method.Params);
-        dynamic task = (Task)method.Method.Invoke(_apiImpl, callArgs);
-        var result = await task;
+        var task = (Task)method.Method.Invoke(_apiImpl, callArgs);
+        object? result = null;
+        if (method.Method.ReturnType.IsGenericType)
+        {
+            result = await (dynamic)task;
+        }
+        else
+        {
+            await task.ConfigureAwait(false);
+        }
         NotifyCall(name, args, result);
         return result;
     }

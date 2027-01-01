@@ -37,7 +37,7 @@ public class ProgramInterpreter
         ArgumentVerify.ThrowIfNull(program, nameof(program));
         ArgumentVerify.ThrowIfNull(callHandler, nameof(callHandler));
 
-        Initialize(program, callHandler.Target as Api);
+        Initialize(program, callHandler.Target as Api, allowAsync: false);
 
         _callHandler = callHandler;
         Steps steps = program.Steps;
@@ -62,7 +62,7 @@ public class ProgramInterpreter
         ArgumentVerify.ThrowIfNull(program, nameof(program));
         ArgumentVerify.ThrowIfNull(callHandlerAsync, nameof(callHandlerAsync));
 
-        Initialize(program, callHandlerAsync.Target as Api);
+        Initialize(program, callHandlerAsync.Target as Api, allowAsync: true);
         _callHandlerAsync = callHandlerAsync;
 
         Steps steps = program.Steps;
@@ -75,10 +75,10 @@ public class ProgramInterpreter
         return GetResult();
     }
 
-    private void Initialize(Program program, Api? api)
+    private void Initialize(Program program, Api? api, bool allowAsync)
     {
         _api = api?.TypeInfo;
-        new ArgumentLiteralValidator(_api).Visit(program);
+        new ArgumentLiteralValidator(_api, allowAsync).Visit(program);
         _results.Clear();
         _callHandler = null;
         _callHandlerAsync = null;

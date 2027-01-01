@@ -76,7 +76,8 @@ public class CSharpProgramTranspiler
     {
         ArgumentVerify.ThrowIfNull(program, nameof(program));
 
-        new ArgumentLiteralValidator(_apiTypeInfo).Visit(program);
+        // The supplied ApiTypeInfo can acquire new methods after construction.
+        new ArgumentLiteralValidator(_apiTypeInfo, allowAsync: false).Visit(program);
         Clear();
         var (buffer, writer) = BeginBlock();
         {

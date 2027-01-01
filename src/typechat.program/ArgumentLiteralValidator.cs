@@ -6,7 +6,7 @@ namespace Microsoft.TypeChat;
 
 // Validate literals against the target API before any calls run. A nested function
 // has its own parameter types, not the type of the property that receives its result.
-internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisitor
+internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync = true) : ProgramVisitor
 {
     private readonly TypeUseContext _types = new();
     private readonly List<Type> _results = new();
@@ -49,7 +49,12 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
 
     protected override void VisitFunction(FunctionCall call)
     {
-        var parameters = api?[call.Name].Params;
+        var method = api?[call.Name];
+        if (!allowAsync && method?.ReturnType.IsAsync() == true)
+        {
+            throw new NotSupportedException($"Cannot call asynchronous method {call.Name} synchronously. Use {nameof(Program.RunAsync)}.");
+        }
+        var parameters = method?.Params;
         if (parameters is not null && parameters.Length != call.Args.Length)
         {
             ProgramException.ThrowArgCountMismatch(call, parameters.Length, call.Args.Length);
