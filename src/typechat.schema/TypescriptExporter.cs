@@ -900,6 +900,12 @@ public class TypescriptExporter : TypeExporter<Type>
             vocab = vocabType?.Vocab;
         }
 
+        // Both inline and aliased declarations describe the entries at export
+        // time. Only the runtime membership checks use the live vocabulary.
+        if (vocabType is not null)
+        {
+            vocab = _declaredVocabs.Register(vocabType, snapshot: true).Vocab;
+        }
         if (vocabAttr.Inline)
         {
             if (vocab is null)
@@ -918,13 +924,10 @@ public class TypescriptExporter : TypeExporter<Type>
             }
             string alias = VocabularyName(vocabType.Name);
             _writer.Name(alias);
-            // Remember the entries we emit, not the mutable vocabulary used for runtime checks.
-            var declaration = _declaredVocabs.Contains(vocabType)
-                ? vocabType : new NamedVocab(vocabType.Name, new Vocab(vocabType.Vocab));
-            if (_declaredVocabs.Register(declaration))
+            if (_emittedDeclarations.Add(alias))
             {
                 _vocabExporter ??= new TypescriptVocabExporter(_writer, new VocabCollection());
-                _vocabExporter.AddPending(new NamedVocab(alias, declaration.Vocab));
+                _vocabExporter.AddPending(new NamedVocab(alias, vocab));
             }
         }
 

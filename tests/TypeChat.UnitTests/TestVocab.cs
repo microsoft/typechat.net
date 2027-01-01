@@ -99,6 +99,28 @@ public class TestVocab : TypeChatTest
     }
 
     public record ExternalChoice([property: JsonVocab(Name = "Sizes", Inline = false)] string Size);
+    public record InlineChoice([property: JsonVocab(Name = "Sizes")] string Size);
+    public record OtherChoice([property: JsonVocab(Name = "Sizes")] string Size);
+
+    [Fact]
+    public void InlineVocabulariesKeepTheirEmittedEntriesAndCanShareAnAlias()
+    {
+        var sizes = new Vocab("small");
+        using var writer = new StringWriter();
+        var exporter = new TypescriptExporter(writer) { Vocabs = new VocabCollection { { "Sizes", sizes } } };
+        exporter.Export(typeof(InlineChoice));
+        sizes.Add("large");
+        Assert.True(exporter.UsedVocabs.Get("Sizes").Vocab.Contains("large"));
+        var error = Assert.Throws<SchemaException>(() => exporter.Export(typeof(OtherChoice)));
+        Assert.Contains("Sizes", error.Message);
+
+        exporter.Clear();
+        writer.GetStringBuilder().Clear();
+        exporter.Export(typeof(InlineChoice));
+        exporter.Export(typeof(ExternalChoice));
+        Assert.Contains("Size: 'small' | 'large';", writer.ToString());
+        Assert.Contains("type Sizes = 'small' | 'large';", writer.ToString());
+    }
 
     [Fact]
     public void ExternalVocabularyChangesCannotRedefineAnEmittedAlias()
