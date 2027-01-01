@@ -349,8 +349,10 @@ and null literals in untyped interpreter callbacks remain unsupported.
 
 The experimental [`CSharpProgramCompiler`](./src/typechat.program/CSharp/CSharpProgramCompiler.cs)
 backend is synchronous only, unlike the default expression-tree compiler. It uses
-qualified C# names for nested and constructed generic argument types. If compiling
-the generated source yourself, reference `Microsoft.TypeChat.Program` for the
+qualified C# names for nested and constructed generic argument types. It preserves
+the order of array ranks when passing CLR results between calls: `int[,][]` and
+`int[][,]` are distinct types. If compiling the generated source yourself,
+reference `Microsoft.TypeChat.Program` for the
 shared, read-only `Api.ArgumentOptions` and `Api.BindArgument`. The built-in
 compiler adds the required references automatically.
 

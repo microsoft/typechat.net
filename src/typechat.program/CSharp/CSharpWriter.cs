@@ -31,7 +31,14 @@ internal class CSharpLang : CodeLanguage
     {
         if (type.IsArray)
         {
-            return TypeName(type.GetElementType()) + "[" + new string(',', type.GetArrayRank() - 1) + "]";
+            // C# writes the outermost rank first: int[,][] is a matrix of vectors.
+            var ranks = new StringBuilder();
+            do
+            {
+                ranks.Append('[').Append(',', type.GetArrayRank() - 1).Append(']');
+                type = type.GetElementType();
+            } while (type.IsArray);
+            return TypeName(type) + ranks;
         }
         if (type.ContainsGenericParameters || type.IsByRef || type.IsPointer)
         {

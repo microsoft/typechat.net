@@ -72,6 +72,27 @@ public class TestProgramCSharp : ProgramTest
         Assert.Equal("Item 7: Ada", (string)compiled.Value.Run(new NestedApi()));
     }
 
+    public sealed class MixedRankApi
+    {
+        public int[,][] MatrixOfRows() => new int[1, 1][] { { [7, 11] } };
+        public int[][,] RowOfMatrices() => [new int[,] { { 13, 17 } }];
+        public int Sum(int[,][] matrix, int[][,] row) => matrix[0, 0][1] + row[0][0, 1];
+    }
+
+    [Fact]
+    public void MixedArrayRanksRetainTheirOrderInGeneratedCalls()
+    {
+        using var program = Json.Parse<Program>("""
+            {"@steps":[
+                {"@func":"MatrixOfRows"},
+                {"@func":"Sum","@args":[{"@ref":0},{"@func":"RowOfMatrices"}]}
+            ]}
+            """);
+        var compiled = CSharpProgramCompiler.Compile(program, typeof(MixedRankApi));
+        Assert.True(compiled.Success, compiled.Message);
+        Assert.Equal(28, (int)compiled.Value.Run(new MixedRankApi()));
+    }
+
     [Theory]
     [MemberData(nameof(GetMathPrograms))]
     public void TestMath(string source, double expectedResult)
