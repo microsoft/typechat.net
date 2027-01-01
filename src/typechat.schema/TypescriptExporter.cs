@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 
@@ -448,12 +449,11 @@ public class TypescriptExporter : TypeExporter<Type>
             return this;
         }
         string[] names = Enum.GetNames(type);
-        var fields = type.GetFields();
         for (int i = 0; i < names.Length; ++i)
         {
             _writer.SOL();
             {
-                ExportComments(fields[i + 1]);
+                ExportComments(type.GetField(names[i]));
                 _writer.Literal(names[i]);
                 if (i < names.Length - 1)
                 {
@@ -472,13 +472,14 @@ public class TypescriptExporter : TypeExporter<Type>
     private TypescriptExporter ExportEnumValues(Type type)
     {
         string[] names = Enum.GetNames(type);
-        var fields = type.GetFields();
         for (int i = 0; i < names.Length; ++i)
         {
-            ExportComments(fields[i + 1]);
+            var field = type.GetField(names[i]);
+            ExportComments(field);
             _writer.SOL();
             {
-                _writer.Name(names[i]);
+                _writer.Name(field.Name).Space().Assign().Space()
+                    .Append(Convert.ToString(field.GetRawConstantValue(), CultureInfo.InvariantCulture));
                 if (i < names.Length - 1)
                 {
                     _writer.Comma();

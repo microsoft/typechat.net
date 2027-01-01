@@ -2,6 +2,8 @@
 
 using System.ComponentModel.DataAnnotations;
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.Loader;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -806,6 +808,11 @@ public class TestSchema : TypeChatTest
     public interface INames : IEnumerable<string?> { }
     public interface ILookup<T> : IReadOnlyDictionary<int, T?> where T : class { }
     public interface ILists<T> : IEnumerable<List<T>?> { }
+    public interface IMoreNames : INames { }
+    public interface IMoreLists<T> : ILists<T?> where T : class { }
+    public interface ITaggedLists<T, TTag> : IMoreLists<T> where T : class { }
+    public interface IMoreValues<T> : IReadOnlyDictionary<int, List<T?>?> where T : class { }
+    public interface ITaggedValues<TTag, T> : IMoreValues<T> where T : class { }
 
     public class InterfaceCollections
     {
@@ -813,6 +820,9 @@ public class TestSchema : TypeChatTest
         public ILookup<string> Lookup { get; set; }
         public ILists<string?> Nested { get; set; }
         public ILists<string> NonNullElements { get; set; }
+        public IMoreNames MoreNames { get; set; }
+        public ITaggedLists<string, int> Tagged { get; set; }
+        public ITaggedValues<int, string> Values { get; set; }
     }
 
     [Fact]
@@ -823,6 +833,56 @@ public class TestSchema : TypeChatTest
         Assert.Contains("Lookup: Record<number, string | null>;", schema);
         Assert.Contains("Nested: ((string | null)[] | null)[];", schema);
         Assert.Contains("NonNullElements: (string[] | null)[];", schema);
+    }
+
+    [Fact]
+    public void InterfaceAnnotationsFollowIntermediateDeclarations()
+    {
+        string schema = TypescriptExporter.GenerateSchema(typeof(InterfaceCollections)).Schema.Text;
+        Assert.Contains("MoreNames: (string | null)[];", schema);
+        Assert.Contains("Tagged: ((string | null)[] | null)[];", schema);
+        Assert.Contains("Values: Record<number, (string | null)[] | null>;", schema);
+    }
+
+    [Fact]
+    public void FilelessInterfaceInheritsItsParentContractsAnnotations()
+    {
+        // Unlike the C# compiler, this assembly doesn't duplicate transitive InterfaceImpl rows.
+        var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("MoreCollections"), AssemblyBuilderAccess.RunAndCollect);
+        var module = assembly.DefineDynamicModule("MoreCollections");
+        var child = module.DefineType("IMore", TypeAttributes.Interface | TypeAttributes.Abstract | TypeAttributes.Public);
+        child.AddInterfaceImplementation(typeof(ITaggedLists<string, int>));
+        var holder = typeof(Child<>).MakeGenericType(child.CreateType());
+        string schema = TypescriptExporter.GenerateSchema(holder).Schema.Text;
+        Assert.Contains("Value: ((string | null)[] | null)[];", schema);
+    }
+
+    public enum Operation : long
+    {
+        [Comment("negative")] Remove = -3,
+        Save = 10,
+        Write = Save,
+        [Comment("positive")] Append = 20
+    }
+
+    public interface IOperations
+    {
+        Operation[] Select(Operation[] operations);
+    }
+
+    [Fact]
+    public void NumericEnumsPreserveConstantsAliasesAndComments()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(IOperations)).Schema.Text;
+        Assert.Matches(@"// negative\s+Remove = -3", schema);
+        Assert.Contains("Save = 10", schema);
+        Assert.Contains("Write = 10", schema);
+        Assert.Matches(@"// positive\s+Append = 20", schema);
+
+        using var writer = new StringWriter();
+        new TypescriptExporter(writer) { EnumsAsLiterals = true }.ExportAPI(typeof(IOperations));
+        Assert.Matches(@"// negative\s+'Remove'", writer.ToString());
+        Assert.DoesNotContain("Remove = -3", writer.ToString());
     }
 
     [Fact]

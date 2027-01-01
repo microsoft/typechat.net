@@ -86,7 +86,22 @@ internal readonly struct TypeUse
                 else
                 {
                     var shape = definition.CollectionInterface();
-                    use = new TypeUse(contract, shape, use._arguments, InterfaceFlags(definition, shape), ref index);
+                    var next = contract;
+                    // GetInterfaces flattens the hierarchy. Walk the most specific link
+                    // first so each declaration can contribute its own annotations.
+                    foreach (var candidate in definition.GetInterfaces())
+                    {
+                        if (candidate.GetInterfaces().Contains(shape))
+                        {
+                            shape = candidate;
+                            next = candidate.ContainsGenericParameters
+                                ? use.Type.GetInterfaces().First(i => i.IsGenericType &&
+                                    i.GetGenericTypeDefinition() == candidate.GetGenericTypeDefinition() &&
+                                    i.GetInterfaces().Contains(next))
+                                : candidate;
+                        }
+                    }
+                    use = new TypeUse(next, shape, use._arguments, InterfaceFlags(definition, shape), ref index);
                 }
             }
             if (use._arguments is { Length: > 0 })
@@ -158,7 +173,18 @@ internal readonly struct TypeUse
         };
     }
 
+    // Cache open declarations, not use-site nullability or closed types. Weak keys
+    // let a collectible definition and all its metadata go away together.
+    private static readonly ConditionalWeakTable<Type, Lazy<Dictionary<Type, byte[]>>> s_interfaceFlags = new();
+
     private static byte[] InterfaceFlags(Type definition, Type contract)
+    {
+        var declarations = s_interfaceFlags.GetValue(definition,
+            static type => new Lazy<Dictionary<Type, byte[]>>(() => ReadInterfaceFlags(type))).Value;
+        return declarations.TryGetValue(contract, out var flags) ? flags : [];
+    }
+
+    private static Dictionary<Type, byte[]> ReadInterfaceFlags(Type definition)
     {
         // Reflection exposes the interface type, but its annotations live on the
         // InterfaceImpl metadata row. Retain reflected argument bindings without a file.
@@ -175,13 +201,10 @@ internal readonly struct TypeUse
             throw new SchemaException($"The module containing {definition} changed after it was loaded.");
         }
         var type = reader.GetTypeDefinition((TypeDefinitionHandle)MetadataTokens.EntityHandle(definition.MetadataToken));
+        var declarations = new Dictionary<Type, byte[]>();
         foreach (var handle in type.GetInterfaceImplementations())
         {
             var implementation = reader.GetInterfaceImplementation(handle);
-            if (module.ResolveType(MetadataTokens.GetToken(implementation.Interface), definition.GetGenericArguments(), null) != contract)
-            {
-                continue;
-            }
             foreach (var attributeHandle in implementation.GetCustomAttributes())
             {
                 var attribute = reader.GetCustomAttribute(attributeHandle);
@@ -193,13 +216,15 @@ internal readonly struct TypeUse
                     {
                         throw new BadImageFormatException("Invalid nullable attribute prolog.");
                     }
-                    return constructor.GetParameters()[0].ParameterType == typeof(byte)
+                    var contract = module.ResolveType(MetadataTokens.GetToken(implementation.Interface), definition.GetGenericArguments(), null);
+                    declarations[contract] = constructor.GetParameters()[0].ParameterType == typeof(byte)
                         ? [blob.ReadByte()]
                         : blob.ReadBytes(blob.ReadInt32());
+                    break;
                 }
             }
         }
-        return [];
+        return declarations;
     }
 #endif
 }
