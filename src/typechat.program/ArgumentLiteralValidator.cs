@@ -1,11 +1,12 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization.Metadata;
 
 namespace Microsoft.TypeChat;
 
-// Validate literals against the target API before any calls run. A nested function
-// has its own parameter types, not the type of the property that receives its result.
+// Validate literals before any calls run, and evaluated JSON before binding it
+// to the receiving input. The latter can include results not known at preflight.
 internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync = true) : ProgramVisitor
 {
     private readonly TypeUseContext _types = new();
@@ -13,15 +14,57 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
 
     internal void ValidateSteps(Steps steps) => VisitSteps(steps);
 
-    protected override void VisitStep(FunctionCall function, int stepNumber)
+    internal static void CheckResult(ParameterInfo parameter, TypeUse input, object? value)
     {
-        base.VisitStep(function, stepNumber);
-        _results.Add(ResultType(function));
+        if (value is null && (!input.IsNullable || parameter.IsDefined(typeof(RequiredAttribute))))
+        {
+            throw InvalidNull(parameter.Name);
+        }
+        if (value is object[] items)
+        {
+            CheckResultItems(items, input, parameter.Name);
+        }
     }
 
-    private Type ResultType(FunctionCall call)
+    // A mixed argument can already be assignable (e.g. object[] to IEnumerable<object>).
+    // Check returned nulls without rebuilding it or enumerating application collections.
+    private static void CheckResultItems(object?[] items, TypeUse input, string path)
     {
-        Type type = api?[call.Name].Method.ReturnType ?? typeof(object);
+        if (!input.Type.IsArrayLike(out Type element))
+        {
+            return;
+        }
+        var item = input.Element(element);
+        for (int i = 0; i < items.Length; i++)
+        {
+            if (items[i] is null && !item.IsNullable)
+            {
+                throw InvalidNull($"{path}[{i}]");
+            }
+            if (items[i] is object[] nested)
+            {
+                CheckResultItems(nested, item, $"{path}[{i}]");
+            }
+        }
+    }
+
+    internal static object? Deserialize(JsonNode node, Type type, TypeUse input, string path)
+    {
+        // Validate and deserialize the same snapshot. Only deserialization invokes
+        // application converters or constructors.
+        var json = JsonSerializer.SerializeToElement(node, Api.ArgumentOptions);
+        new ArgumentLiteralValidator(null).Check(ProgramParser.ParseLiteral(json), input, path, insideObject: false);
+        return json.Deserialize(type, Api.ArgumentOptions);
+    }
+
+    protected override void VisitStep(FunctionCall function, int stepNumber)
+    {
+        _results.Add(CheckCall(function, isStep: true));
+    }
+
+    private static Type ResultType(ApiMethod? method)
+    {
+        Type type = method?.Method.ReturnType ?? typeof(object);
         return type.IsTask() ? type.GetGenericType() ?? typeof(void) : type;
     }
 
@@ -32,7 +75,7 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
             VisitResult(reference);
             return _results[reference.Ref];
         }
-        return argument is FunctionCall nested ? ResultType(nested) : null;
+        return argument is FunctionCall nested ? ResultType(api?[nested.Name]) : null;
     }
 
     protected override void VisitResult(ResultReference reference)
@@ -47,12 +90,20 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
         }
     }
 
-    protected override void VisitFunction(FunctionCall call)
+    protected override void VisitFunction(FunctionCall call) => CheckCall(call, isStep: false);
+
+    private Type CheckCall(FunctionCall call, bool isStep)
     {
         var method = api?[call.Name];
         if (!allowAsync && method?.ReturnType.IsAsync() == true)
         {
             throw new NotSupportedException($"Cannot call asynchronous method {call.Name} synchronously. Use {nameof(Program.RunAsync)}.");
+        }
+        var returnType = ResultType(method);
+        if (!isStep && returnType == typeof(void))
+        {
+            throw new ProgramException(ProgramException.ErrorCode.TypeMismatch,
+                $"Method {call.Name} has no result and can only be used as a step.");
         }
         var parameters = method?.Params;
         if (parameters is not null && parameters.Length != call.Args.Length)
@@ -85,6 +136,7 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
             }
         }
         base.VisitFunction(call);
+        return returnType;
     }
 
     private static bool ContainsNull(Expression expression) => expression switch
@@ -331,7 +383,7 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
             $"Invalid type discriminator at {path}.{options.TypeDiscriminatorPropertyName}.");
     }
 
-    private static ProgramException InvalidNull(string path) =>
+    internal static ProgramException InvalidNull(string path) =>
         new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Null is not allowed at {path}.");
 
     private static ProgramException Mismatch(Type type, string path, Exception? error = null) =>

@@ -124,7 +124,9 @@ public class Api
     {
         for (int i = 0; i < jsonArgs.Length; ++i)
         {
-            jsonArgs[i] = ConvertObject(jsonArgs[i], paramsInfo[i].ParameterType);
+            jsonArgs[i] = jsonArgs[i] is JsonNode node
+                ? BindArgument(paramsInfo[i], node)
+                : ConvertObject(jsonArgs[i], paramsInfo[i].ParameterType);
         }
         return jsonArgs;
     }
@@ -175,12 +177,45 @@ public class Api
     }
 
     /// <summary>
+    /// Bind an evaluated argument using the receiving parameter's annotations,
+    /// including nullable dictionary values. Mixed collections supply their
+    /// evaluated elements as an object array.
+    /// </summary>
+    public static object? BindArgument(ParameterInfo parameter, object? value)
+    {
+        ArgumentVerify.ThrowIfNull(parameter, nameof(parameter));
+        Type type = parameter.ParameterType;
+        if (value is not object[] && type.IsInstanceOfType(value))
+        {
+            return value;
+        }
+        if (value is not (null or JsonNode or object[]))
+        {
+            return BindResult(type, value);
+        }
+        var input = new TypeUseContext().Parameter(parameter);
+        if (value is JsonNode node)
+        {
+            value = ArgumentLiteralValidator.Deserialize(node, type, input, parameter.Name);
+        }
+        ArgumentLiteralValidator.CheckResult(parameter, input, value);
+        return value is object[] items && !type.IsInstanceOfType(items)
+            ? BindCollection(type, items, input, parameter.Name)
+            : value;
+    }
+
+    /// <summary>
     /// Bind a nested call or step result to a program parameter without coercing
     /// strings or narrowing numbers. Assignable objects retain their identity.
     /// </summary>
     public static object? BindResult(Type targetType, object? value)
     {
         ArgumentVerify.ThrowIfNull(targetType, nameof(targetType));
+        return BindResult(targetType, value, new TypeUse(targetType), targetType.Name);
+    }
+
+    private static object? BindResult(Type targetType, object? value, TypeUse input, string path)
+    {
         if (value is null && targetType.IsValueType && !targetType.IsNullableValueType())
         {
             throw new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Expected {targetType.Name}, got null.");
@@ -191,7 +226,7 @@ public class Api
         }
         if (value is JsonNode node)
         {
-            return JsonSerializer.Deserialize(node, targetType, ArgumentOptions);
+            return ArgumentLiteralValidator.Deserialize(node, targetType, input, path);
         }
         if (targetType.CanWidenFrom(value.GetType()))
         {
@@ -209,30 +244,45 @@ public class Api
     {
         ArgumentVerify.ThrowIfNull(collectionType, nameof(collectionType));
         ArgumentVerify.ThrowIfNull(items, nameof(items));
+        return BindCollection(collectionType, items, new TypeUse(collectionType), collectionType.Name);
+    }
+
+    private static object BindCollection(Type collectionType, object?[] items, TypeUse input, string path)
+    {
         if (!collectionType.IsArrayLike(out Type element) || collectionType.IsJsonDom() ||
             (collectionType.IsArray && collectionType.GetArrayRank() != 1))
         {
             throw new ArgumentException($"Expected an array or collection type, got {collectionType}.", nameof(collectionType));
         }
 
-        Type itemType = element.GetNullableValueType() ?? element;
-        bool numeric = itemType.IsNumber() && !itemType.IsEnum;
+        var item = input.Element(element);
+        bool numeric = item.Type.IsNumber() && !item.Type.IsEnum;
         Array values = Array.CreateInstance(element, items.Length);
         for (int i = 0; i < items.Length; i++)
         {
             object? value = items[i];
             if (value is not null && !element.IsInstanceOfType(value))
             {
-                // Widen numbers directly: serializing a float first can change its double value.
-                if (value is not JsonNode && (!numeric || !value.GetType().IsNumber()))
+                string itemPath = $"{path}[{i}]";
+                if (value is object[] nested && !element.IsJsonDom() && element.IsArrayLike(out _))
                 {
-                    value = JsonNodeEx.ToJsonNode(value);
+                    value = BindCollection(element, nested, item, itemPath);
                 }
-                value = BindResult(element, value);
+                else
+                {
+                    // Widen numbers directly: serializing a float first can change its double value.
+                    if (value is not JsonNode && (!numeric || !value.GetType().IsNumber()))
+                    {
+                        value = JsonNodeEx.ToJsonNode(value);
+                    }
+                    value = BindResult(element, value, item, itemPath);
+                }
             }
-            if (value is null && element.IsValueType && !element.IsNullableValueType())
+            // A converter can return null even for a non-null input. The type-only
+            // overload has no reference annotations for nulls supplied directly.
+            if (value is null && !item.IsNullable && (element.IsValueType || items[i] is not null))
             {
-                throw new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Expected {element.Name} at index {i}.");
+                throw ArgumentLiteralValidator.InvalidNull($"{path}[{i}]");
             }
             values.SetValue(value, i);
         }
@@ -263,9 +313,9 @@ public class Api
         {
             object result = create();
             var add = collection.GetMethod(nameof(ICollection<object>.Add));
-            foreach (var item in values)
+            foreach (var value in values)
             {
-                add.Invoke(result, [item]);
+                add.Invoke(result, [value]);
             }
             return result;
         }

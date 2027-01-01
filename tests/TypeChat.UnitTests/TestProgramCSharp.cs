@@ -36,6 +36,29 @@ public class TestProgramCSharp : ProgramTest
         Assert.Throws<NotSupportedException>(() => transpiler.Compile(program));
     }
 
+    public interface IDynamicApi
+    {
+        dynamic Value();
+        object Echo(object value);
+    }
+
+    private sealed class DynamicApi : IDynamicApi
+    {
+        public dynamic Value() => 42;
+        public object Echo(object value) => value;
+    }
+
+    [Fact]
+    public void DynamicResultsDoNotRequireRuntimeOverloadResolution()
+    {
+        using var program = Json.Parse<Program>("""
+            {"@steps":[{"@func":"Value"},{"@func":"Echo","@args":[{"@ref":0}]}]}
+            """);
+        var compiled = CSharpProgramCompiler.Compile(program, typeof(IDynamicApi));
+        Assert.True(compiled.Success, compiled.Message);
+        Assert.Equal(42, (int)compiled.Value.Run(new DynamicApi()));
+    }
+
     [Fact]
     public void CompileNestedAndConstructedElementTypes()
     {

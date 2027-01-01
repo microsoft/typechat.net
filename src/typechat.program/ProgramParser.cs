@@ -16,10 +16,18 @@ public class ProgramParser
         public const string CannotTranslate = "@cannot_translate";
     }
 
+    private static readonly ProgramParser s_dataParser = new(literalsOnly: true);
+    private readonly bool _literalsOnly;
+
     /// <summary>
     /// Create a new parser
     /// </summary>
     public ProgramParser() { }
+
+    private ProgramParser(bool literalsOnly) => _literalsOnly = literalsOnly;
+
+    // A returned JSON object can contain keys named @func and @ref. They are data.
+    internal static Expression ParseLiteral(JsonElement value) => s_dataParser.ParseExpr(value);
 
     /// <summary>
     /// Parse the given program source
@@ -177,7 +185,7 @@ public class ProgramParser
                 break;
 
             case JsonValueKind.Object:
-                return ParseObject(elt);
+                return _literalsOnly ? ParseObjectExpr(elt) : ParseObject(elt);
 
             case JsonValueKind.Null:
             case JsonValueKind.Number:

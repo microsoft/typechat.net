@@ -25,6 +25,7 @@ public class CSharpProgramTranspiler
     private string _className;
     private readonly List<string> _blocks;
     private readonly List<Type> _resultTypes = new();
+    private readonly Dictionary<MethodInfo, string> _parameterFields = new();
     private int _objectId = 0;
     private int _minIndent = 0;
 
@@ -98,6 +99,7 @@ public class CSharpProgramTranspiler
         _minIndent = 0;
         _blocks.Clear();
         _resultTypes.Clear();
+        _parameterFields.Clear();
         UsedMethods.Clear();
     }
 
@@ -121,6 +123,18 @@ public class CSharpProgramTranspiler
                 }
             }
             writer.EndMethodBody();
+
+            // typeof(T) alone cannot distinguish nullable reference type arguments.
+            // Resolve the selected overload once per generated class, not on every call.
+            foreach (var field in _parameterFields)
+            {
+                var method = field.Key;
+                string owner = CSharpLang.TypeName(method.DeclaringType);
+                string types = string.Join(", ", method.GetParameters().Select(p => $"typeof({CSharpLang.TypeName(p.ParameterType)})"));
+                writer.SOL().Append($"private static readonly global::System.Reflection.ParameterInfo[] {field.Value} = ")
+                    .Append($"typeof({owner}).GetMethod({CSharpLang.String(method.Name)}, new global::System.Type[] {{ {types} }}).GetParameters();")
+                    .EOL();
+            }
         }
         return EndBlock(buffer, writer, false);
     }
@@ -172,38 +186,37 @@ public class CSharpProgramTranspiler
         for (int i = 0; i < expressions.Length; ++i)
         {
             if (i > 0) { writer.ArgSep(); }
-            var type = paramsInfo[i].ParameterType;
-            string argument = CompileArgument(expressions[i], type);
-            if (ResultType(expressions[i]) is { } result && !type.IsAssignableFrom(result))
+            var parameter = paramsInfo[i];
+            string argument = CompileArgument(expressions[i], parameter.ParameterType, out bool bind);
+            if (bind)
             {
-                string target = CSharpLang.TypeName(type);
-                argument = $"({target}){CSharpLang.TypeName(typeof(Api))}.{nameof(Api.BindResult)}(typeof({target}), {argument})";
+                var method = (MethodInfo)parameter.Member;
+                if (!_parameterFields.TryGetValue(method, out var field))
+                {
+                    field = "parameters" + _parameterFields.Count;
+                    _parameterFields.Add(method, field);
+                }
+                string target = CSharpLang.TypeName(parameter.ParameterType);
+                argument = $"({target}){CSharpLang.TypeName(typeof(Api))}.{nameof(Api.BindArgument)}({field}[{i}], (object)({argument}))";
             }
             writer.Append(argument);
         }
     }
 
-    private string CompileArgument(Expression expression, Type type)
+    private string CompileArgument(Expression expression, Type type, out bool bind)
     {
         switch (type.BindingFor(expression, out var element))
         {
             case ArgumentBinding.Json:
+                bind = true;
                 string node = CompileJsonNode(expression);
-                if (expression is ValueExpr)
-                {
-                    node = $"(JsonNode)({node})";
-                }
-                if (type == typeof(JsonNode))
-                {
-                    return node;
-                }
-                string target = CSharpLang.TypeName(type);
-                return $"({target})JsonSerializer.Deserialize({node}, typeof({target}), {ArgumentOptions})";
+                return expression is ValueExpr ? $"(JsonNode)({node})" : node;
             case ArgumentBinding.Collection:
-                string items = string.Join(", ", ((ArrayExpr)expression).Value.Select(item => CompileArgument(item, element)));
-                string collection = CSharpLang.TypeName(type);
-                return $"({collection}){CSharpLang.TypeName(typeof(Api))}.{nameof(Api.BindCollection)}(typeof({collection}), new object[] {{ {items} }})";
+                bind = true;
+                string items = string.Join(", ", ((ArrayExpr)expression).Value.Select(item => CompileArgument(item, element, out _)));
+                return $"new object[] {{ {items} }}";
             default:
+                bind = type.NeedsBinding(expression, ResultType(expression) ?? expression.Type);
                 return Compile(expression);
         }
     }
@@ -313,8 +326,8 @@ public class CSharpProgramTranspiler
             return value;
         }
         // Inferred T preserves the API's declared type for both calls and step variables.
-        string typeArgument = resultType.UseDeclaredContract() ? "" : "<object>";
-        return $"JsonSerializer.SerializeToNode{typeArgument}({value}, {ArgumentOptions})";
+        string input = resultType.UseDeclaredContract() ? value : $"(object)({value})";
+        return $"JsonSerializer.SerializeToNode({input}, {ArgumentOptions})";
     }
 
     private Type? ResultType(Expression expression) => expression switch

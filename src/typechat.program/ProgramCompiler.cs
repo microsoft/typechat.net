@@ -166,13 +166,12 @@ public class ProgramCompiler
         {
             var type = paramsInfo[i].ParameterType;
             var argument = CompileArgument(expressions[i], type);
-            if (argument.Type != type)
+            if (type.NeedsBinding(expressions[i], argument.Type))
             {
-                var result = LinqExpression.Call(typeof(Api), nameof(Api.BindResult), Type.EmptyTypes,
-                    LinqExpression.Constant(type, typeof(Type)), LinqExpression.Convert(argument, typeof(object)));
-                argument = LinqExpression.Convert(result, type);
+                argument = LinqExpression.Call(typeof(Api), nameof(Api.BindArgument), Type.EmptyTypes,
+                    LinqExpression.Constant(paramsInfo[i], typeof(ParameterInfo)), LinqExpression.Convert(argument, typeof(object)));
             }
-            args[i] = argument;
+            args[i] = argument.Type == type ? argument : LinqExpression.Convert(argument, type);
         }
         return args;
     }
@@ -182,18 +181,13 @@ public class ProgramCompiler
         switch (type.BindingFor(expression, out var element))
         {
             case ArgumentBinding.Json:
-                return CastFromJsonNode(CompileJsonNode(expression), type);
+                return CompileJsonNode(expression);
             case ArgumentBinding.Collection:
                 var array = (ArrayExpr)expression;
-                var values = LinqExpression.NewArrayInit(typeof(object), array.Value.Select(item =>
+                return LinqExpression.NewArrayInit(typeof(object), array.Value.Select(item =>
                     LinqExpression.Convert(CompileArgument(item, element), typeof(object))));
-                var collection = LinqExpression.Call(typeof(Api), nameof(Api.BindCollection), Type.EmptyTypes,
-                    LinqExpression.Constant(type, typeof(Type)), values);
-                return LinqExpression.Convert(collection, type);
             default:
-                var direct = Compile(expression);
-                return direct.Type != type && type.IsAssignableFrom(direct.Type)
-                    ? LinqExpression.Convert(direct, type) : direct;
+                return Compile(expression);
         }
     }
 
@@ -304,23 +298,6 @@ public class ProgramCompiler
             LinqExpression.Convert(result, typeof(object)), LinqExpression.Constant(result.Type, typeof(Type)));
     }
 
-    private LinqExpression CastFromJsonNode(LinqExpression srcExpr, Type type)
-    {
-        if (srcExpr.Type == type)
-        {
-            return srcExpr;
-        }
-        if (!type.IsAssignableFrom(srcExpr.Type))
-        {
-            srcExpr = LinqExpression.Call(
-                CompilerApi.DeserializeMethod.Method,
-                srcExpr,
-                LinqExpression.Constant(type)
-                );
-        }
-        return LinqExpression.Convert(srcExpr, type);
-    }
-
     private LinqExpression CompileReturnValue(LinqExpression retVal)
     {
         Type retType = retVal.Type;
@@ -362,7 +339,6 @@ public class ProgramCompiler
         {
             var typeInfo = new ApiTypeInfo(typeof(CompilerApi).GetMethods(BindingFlags.Public | BindingFlags.Static));
             AddNodeMethod = typeInfo["AddNode"];
-            DeserializeMethod = typeInfo["Deserialize"];
             SerializeMethod = typeInfo["Serialize"];
             WaitForResultMethod = typeInfo["WaitForResult"];
             WaitForMethod = typeInfo["WaitFor"];
@@ -370,7 +346,6 @@ public class ProgramCompiler
 
         public static readonly ConstructorInfo JsonArrayConstructor = typeof(JsonArray).GetConstructor([typeof(JsonNode[])]);
         public static readonly ApiMethod AddNodeMethod;
-        public static readonly ApiMethod DeserializeMethod;
         public static readonly ApiMethod SerializeMethod;
         public static readonly ApiMethod WaitForResultMethod;
         public static readonly ApiMethod WaitForMethod;
@@ -379,11 +354,6 @@ public class ProgramCompiler
          * These methods are called dynamically through code gen
          * Do NOT delete or alter them without testing
          */
-
-        public static object? Deserialize(JsonNode obj, Type type)
-        {
-            return JsonSerializer.Deserialize(obj, type, JsonProgramConvertor.ArgumentOptions);
-        }
 
         public static JsonNode? Serialize(object? obj, Type type)
         {

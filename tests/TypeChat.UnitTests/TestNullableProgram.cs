@@ -3,6 +3,7 @@
 using System.Collections;
 using System.Collections.ObjectModel;
 using System.ComponentModel.DataAnnotations;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.TypeChat.CSharp;
@@ -16,10 +17,10 @@ public class ProgramEntry
     public string? Omitted { get; set; } = "initial";
     [JsonRequired] public int? Count { get; set; } = 1;
     public int? Revision = 1;
-    public int?[] Scores { get; set; }
-    public string?[] Tags { get; set; }
-    public Dictionary<string, string?> Labels { get; set; }
-    public List<string> Names { get; set; }
+    public int?[] Scores { get; set; } = [];
+    public string?[] Tags { get; set; } = [];
+    public Dictionary<string, string?> Labels { get; set; } = [];
+    public List<string> Names { get; set; } = [];
     public int Id { get; set; }
     public string Title { get; set; } = "title";
     [Required] public string? Category { get; set; } = "category";
@@ -83,11 +84,14 @@ public enum ProgramColor : byte { Red, Blue }
 public interface IEntryProgram
 {
     ProgramEntry Read(ProgramEntry entry);
+    ProgramEntry InvalidEntry();
     ProgramEntry?[] Save(ProgramEntry?[] entries);
     ProgramEntry?[][] SaveRows(ProgramEntry?[][] rows);
     CustomItem GetDetail();
     ProgramOrder Order(ProgramOrder order);
     JsonObject Inspect(JsonObject value);
+    JsonObject? NoObject();
+    JsonObject? OptionalObject(JsonObject? value);
     JsonObject[] Objects(JsonObject[] values);
     JsonNode Document(JsonNode value);
     JsonArray Rows(JsonArray values);
@@ -105,6 +109,8 @@ public interface IEntryProgram
     IEnumerable<CustomItem> Details(IEnumerable<CustomItem> items);
     int Set(int value);
     int? Optional(int? value);
+    int? MissingNumber();
+    int? RequiredNumber([Required] int? value);
     long Long(long value);
     double Sqrt(double value);
     decimal Decimal(decimal value);
@@ -112,6 +118,8 @@ public interface IEntryProgram
     DateTimeOffset[] Dates(DateTimeOffset[] values);
     bool Formats(Guid? id, char[] flags, Uri[][] locations, TimeSpan[] durations, Version[] versions);
     Dictionary<Guid, int> ById(Dictionary<Guid, int> values);
+    Dictionary<string, string?> Labels(Dictionary<string, string?> values);
+    Dictionary<string, string> Titles(Dictionary<string, string> values);
 }
 
 public class TestNullableProgram
@@ -131,6 +139,8 @@ public class TestNullableProgram
             Calls++;
             return entry;
         }
+
+        public ProgramEntry InvalidEntry() => Echo(new ProgramEntry { Category = null });
 
         public ProgramEntry?[] Save(ProgramEntry?[] entries)
         {
@@ -157,6 +167,8 @@ public class TestNullableProgram
         }
 
         public JsonObject Inspect(JsonObject value) => Echo(value);
+        public JsonObject? NoObject() => Echo<JsonObject?>(null);
+        public JsonObject? OptionalObject(JsonObject? value) => Echo(value);
         public JsonObject[] Objects(JsonObject[] values) => Echo(values);
         public JsonNode Document(JsonNode value) => Echo(value);
         public JsonArray Rows(JsonArray values) => Echo(values);
@@ -174,6 +186,8 @@ public class TestNullableProgram
         public IEnumerable<CustomItem> Details(IEnumerable<CustomItem> items) => Echo(items);
         public int Set(int value) => Echo(value);
         public int? Optional(int? value) => Echo(value);
+        public int? MissingNumber() => Echo<int?>(null);
+        public int? RequiredNumber(int? value) => Echo(value);
         public long Long(long value) => Echo(value);
         public double Sqrt(double value) => Echo(Math.Sqrt(value));
         public decimal Decimal(decimal value) => Echo(value);
@@ -183,6 +197,8 @@ public class TestNullableProgram
             Echo(id == Guid.Empty && flags[0] == 'A' && locations[0][0].Host == "example.invalid" &&
                 durations[0] == TimeSpan.FromSeconds(2) && versions[0] == new Version(1, 2));
         public Dictionary<Guid, int> ById(Dictionary<Guid, int> values) => Echo(values);
+        public Dictionary<string, string?> Labels(Dictionary<string, string?> values) => Echo(values);
+        public Dictionary<string, string> Titles(Dictionary<string, string> values) => Echo(values);
 
         private T Echo<T>(T value)
         {
@@ -365,6 +381,70 @@ public class TestNullableProgram
                 {"@func":"Objects","@args":[[{"@ref":0},{"@func":"Inspect","@args":[{"@ref":0}]}]]}
             ]}
             """, values => Assert.Same(values[0], values[1]));
+
+    [Theory]
+    [InlineData("""{"@func":"Inspect","@args":[{"Count":1,"Category":null}]},{"@func":"Read","@args":[{"@ref":0}]}""", "Category")]
+    [InlineData("""{"@func":"Read","@args":[{"@func":"Inspect","@args":[{"Count":1,"Title":null}]}]}""", "Title")]
+    [InlineData("""{"@func":"Inspect","@args":[{"Count":1,"Names":[null]}]},{"@func":"Collect","@args":[[{"@ref":0}]]}""", "Names[0]")]
+    [InlineData("""{"@func":"Rows","@args":[[{"Count":1,"Title":null}]]},{"@func":"Save","@args":[{"@ref":0}]}""", "[0].Title")]
+    [InlineData("""{"@func":"Order","@args":[{"Previous":{"@func":"InvalidEntry"}}]}""", "Previous.Category")]
+    [InlineData("""{"@func":"Inspect","@args":[{"name":null}]},{"@func":"Titles","@args":[{"@ref":0}]}""", "name")]
+    [InlineData("""{"@func":"NoObject"},{"@func":"Read","@args":[{"@ref":0}]}""", "entry")]
+    [InlineData("""{"@func":"MissingNumber"},{"@func":"RequiredNumber","@args":[{"@ref":0}]}""", "value")]
+    [InlineData("""{"@func":"Inspect","@args":[{"@func":"NoObject"}]}""", "value")]
+    [InlineData("""{"@func":"Collect","@args":[[{"@func":"NoObject"}]]}""", "entries[0]")]
+    [InlineData("""{"@func":"Sequence","@args":[[{"@func":"NoObject"}]]}""", "values[0]")]
+    public async Task InvalidEvaluatedJsonStopsBeforeTheReceivingCall(string steps, string path)
+    {
+        var implementation = new EntryProgram();
+        var api = new Api<IEntryProgram>(implementation);
+        using var program = Json.Parse<Program>($$"""{"@steps":[{{steps}}]}""");
+        Assert.True(new FunctionCallValidator<IEntryProgram>(api).ValidateProgram(program).Success);
+        var compiled = CSharpProgramCompiler.Compile(program, api.Type);
+        Assert.True(compiled.Success, compiled.Message);
+        Assert.Equal(0, implementation.Calls);
+
+        void Check(Exception error, int producers)
+        {
+            var failure = Assert.IsType<ProgramException>(error);
+            Assert.Equal(ProgramException.ErrorCode.TypeMismatch, failure.Code);
+            Assert.Contains(path, failure.Message);
+            Assert.Equal(producers, implementation.Calls);
+        }
+
+        Check(Assert.Throws<ProgramException>(() => program.Run(api)), 1);
+        Check(await Assert.ThrowsAsync<ProgramException>(() => program.RunAsync(api)), 2);
+        var validation = new ProgramValidator<IEntryProgram>(api).ValidateProgram(program);
+        Assert.True(validation.Success, validation.Message);
+        Check(Assert.Throws<TargetInvocationException>(() => program.Run(api)).InnerException, 3);
+        Check(Assert.Throws<TargetInvocationException>(() => compiled.Value.Run(implementation)).InnerException, 4);
+    }
+
+    [Fact]
+    public Task NullResultsCanFlowToNullableParametersAndCollectionElements() =>
+        CheckExecution<ProgramEntry?[]>("""
+            {"@steps":[
+                {"@func":"OptionalObject","@args":[{"@func":"NoObject"}]},
+                {"@func":"Save","@args":[[{"@ref":0}]]}
+            ]}
+            """, entries => Assert.Null(Assert.Single(entries)));
+
+    [Fact]
+    public Task EvaluatedMapsKeepTheReceivingParametersNullableValues() =>
+        CheckExecution<Dictionary<string, string?>>("""
+            {"@steps":[{"@func":"Inspect","@args":[{"label":null}]},{"@func":"Labels","@args":[{"@ref":0}]}]}
+            """, labels => Assert.Null(labels["label"]));
+
+    [Fact]
+    public void EvaluatedJsonTreatsProgramMarkersAsData()
+    {
+        var node = JsonNode.Parse("""{"@ref":7,"Count":1,"Labels":{"@func":"label","@ref":"text"}}""");
+        var entry = Assert.IsType<ProgramEntry>(Api.BindResult(typeof(ProgramEntry), node));
+        Assert.Equal("text", entry.Labels["@ref"]);
+        node["Category"] = null;
+        var error = Assert.Throws<ProgramException>(() => Api.BindResult(typeof(ProgramEntry), node));
+        Assert.Contains("Category", error.Message);
+    }
 
     [Fact]
     public async Task ScalarParametersUseTheirDeclaredJsonContract()

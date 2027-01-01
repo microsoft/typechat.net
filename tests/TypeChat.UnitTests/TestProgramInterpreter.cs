@@ -53,6 +53,24 @@ public class TestProgramInterpreter : ProgramTest
             value => Assert.Equal(result, value));
     }
 
+    [Fact]
+    public async Task TaskWithoutResultCannotSupplyAnEmbeddedValue()
+    {
+        var api = new Api<IAsyncService>(new EmojiApi());
+        int calls = 0;
+        api.CallCompleted += (_, _, _) => calls++;
+        using var program = Json.Parse<Program>("""
+            {"@steps":[
+                {"@func":"Transform","@args":["first"]},
+                {"@func":"DoWork","@args":["second",{"FirstName":{"@func":"DoWork","@args":["inner",{}]}}]}
+            ]}
+            """);
+        Assert.False(new FunctionCallValidator<IAsyncService>(api).ValidateProgram(program).Success);
+        Assert.False(new ProgramValidator<IAsyncService>(api).ValidateProgram(program).Success);
+        await Assert.ThrowsAsync<ProgramException>(() => program.RunAsync(api));
+        Assert.Equal(0, calls);
+    }
+
     [Theory]
     [MemberData(nameof(GetStringPrograms))]
     public void Test_String(string source, string expectedResult)

@@ -288,7 +288,7 @@ Use `await program.RunAsync(api)` to interpret calls to `Task` or `Task<T>`
 methods. The synchronous interpreter rejects such calls before running any steps,
 including when the call is nested. Synchronous methods on the same API still work.
 The expression-tree compiler resolves task results before using them. A plain
-`Task` completes its step but produces no value for `@ref`.
+`Task` can be a step but produces no value for `@ref` or a nested argument.
 
 Typed object arguments distinguish an omitted member from an explicit `null`.
 For example, omitting `Memo` keeps its initializer, while `{"Memo":null}` clears
@@ -313,6 +313,8 @@ Nested calls and `@ref` results support implicit numeric widening, such as an
 `int` result passed to a `double` parameter. They do not narrow numbers or
 coerce strings to numbers. A `JsonNode` result can bind to a compatible JSON
 contract, such as a `JsonObject` passed to a typed object parameter.
+When a call returns `null`, the receiving parameter or collection element must
+allow null. This differs from writing a standalone `null` literal in a program.
 
 The program binds literals to their declared types using `System.Text.Json`
 when conversion is needed, including non-null values for nullable parameters
@@ -325,8 +327,12 @@ Before calling the API, the compiler and interpreter check every `@ref` against
 earlier steps, including references nested in objects and arrays. They also check
 scalar and nested literal shapes, required JSON members, built-in dictionary key
 formats, dictionary values, nullability and built-in number handling.
-Values produced by calls and custom converter reads are evaluated only at execution;
-errors specific to those values can still occur after earlier steps have run.
+When a result needs JSON conversion, the program checks the evaluated JSON
+against the receiving input contract before calling that method. This includes
+results embedded in objects and collections. Keys such as `@func` and `@ref`
+in returned JSON are data, not new program instructions. A producer can run
+before its invalid result is rejected; the receiving method does not run.
+Application converters read values only at execution.
 Non-nullable and `[Required]` input members reject null. An `object`, `JsonElement`
 or `JsonNode` argument can contain `{"items":[null]}` but not `[[null]]`.
 `JsonObject` and `JsonArray` retain their object and array shapes.
@@ -336,10 +342,13 @@ allowing the collection to be replaced with `null`. Standalone null arguments
 and null literals in untyped interpreter callbacks remain unsupported.
 
 The experimental [`CSharpProgramCompiler`](./src/typechat.program/CSharp/CSharpProgramCompiler.cs)
-backend is synchronous only, unlike the default expression-tree compiler. It uses qualified
-C# names for nested and constructed generic argument types. If compiling the generated
-source yourself, reference `Microsoft.TypeChat.Program` for the shared, read-only
-`Api.ArgumentOptions` and the `Api.BindResult` and `Api.BindCollection` helpers.
+backend is synchronous only, unlike the default expression-tree compiler. It uses
+qualified C# names for nested and constructed generic argument types. If compiling
+the generated source yourself, reference `Microsoft.TypeChat.Program` for the
+shared, read-only `Api.ArgumentOptions` and `Api.BindArgument`. This binder uses
+the receiving parameter's annotations to distinguish, for example,
+`Dictionary<string, string?>` from `Dictionary<string, string>`. The type-only
+`Api.BindResult` and `Api.BindCollection` helpers lack those use-site annotations.
 The built-in compiler adds the required references automatically.
 These options do not change the application's JSON defaults. The backend encodes JSON string
 values and object keys as C# string literals, preserving quotes, backslashes, and control

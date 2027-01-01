@@ -34,6 +34,11 @@ internal static class Extensions
     private static bool ContainsResult(Expression expression) =>
         expression is FunctionCall or ResultReference || expression is ArrayExpr array && array.Value.Any(ContainsResult);
 
+    // A compatible CLR signature alone cannot rule out a null result.
+    internal static bool NeedsBinding(this Type target, Expression argument, Type source) =>
+        !target.IsAssignableFrom(source) ||
+        ((!target.IsValueType || target.IsNullableValueType()) && argument is FunctionCall or ResultReference or ArrayExpr);
+
     internal static bool CanBindResult(this Type target, Type source, bool collectionItem = false)
     {
         if (source == typeof(void))

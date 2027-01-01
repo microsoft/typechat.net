@@ -116,16 +116,14 @@ public class ProgramInterpreter
         {
             for (int i = 0; i < args.Length; ++i)
             {
-                var type = parameters[i].ParameterType;
-                args[i] = call.Args[i] is FunctionCall or ResultReference
-                    ? Api.BindResult(type, (object?)args[i])
-                    : BindArgument(call.Args[i], (object?)args[i], type);
+                var value = PrepareArgument(call.Args[i], (object?)args[i], parameters[i].ParameterType);
+                args[i] = Api.BindArgument(parameters[i], value);
             }
         }
         return args;
     }
 
-    private object? BindArgument(Expression expression, object? value, Type type)
+    private object? PrepareArgument(Expression expression, object? value, Type type)
     {
         switch (type.BindingFor(expression, out var element))
         {
@@ -136,9 +134,9 @@ public class ProgramInterpreter
                 var items = (object?[])value;
                 for (int i = 0; i < items.Length; i++)
                 {
-                    items[i] = BindArgument(array.Value[i], items[i], element);
+                    items[i] = PrepareArgument(array.Value[i], items[i], element);
                 }
-                return Api.BindCollection(type, items);
+                return items;
             default:
                 return value;
         }
