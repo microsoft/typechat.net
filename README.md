@@ -345,13 +345,19 @@ The experimental [`CSharpProgramCompiler`](./src/typechat.program/CSharp/CSharpP
 backend is synchronous only, unlike the default expression-tree compiler. It uses
 qualified C# names for nested and constructed generic argument types. If compiling
 the generated source yourself, reference `Microsoft.TypeChat.Program` for the
-shared, read-only `Api.ArgumentOptions` and `Api.BindArgument`. This binder uses
-the receiving parameter's annotations to distinguish, for example,
-`Dictionary<string, string?>` from `Dictionary<string, string>`. The type-only
-`Api.BindResult` and `Api.BindCollection` helpers lack those use-site annotations.
-The built-in compiler adds the required references automatically.
-These options do not change the application's JSON defaults. The backend encodes JSON string
-values and object keys as C# string literals, preserving quotes, backslashes, and control
+shared, read-only `Api.ArgumentOptions` and `Api.BindArgument`. The built-in
+compiler adds the required references automatically.
+
+Argument binding follows the selected schema target. With the .NET 8 schema
+asset, `Api.BindArgument` uses the receiving parameter's annotations to distinguish
+`Dictionary<string, string?>` from `Dictionary<string, string>`. The .NET Standard
+2.0 schema asset recognizes nullable value types but treats both maps as requiring
+non-null strings. The type-only `Api.BindResult` and `Api.BindCollection` helpers
+do not receive the parameter's annotations.
+
+`Api.ArgumentOptions` does not change the application's JSON defaults. The C#
+backend encodes JSON string values and object keys as C# string literals,
+preserving quotes, backslashes, and control
 characters as data. Generated assemblies run in-process with the host's permissions;
 validation and compilation are not a sandbox or authorization to execute a plan.
 
