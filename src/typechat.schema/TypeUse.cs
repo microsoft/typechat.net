@@ -119,7 +119,10 @@ internal readonly struct TypeUse
     public TypeUse(NullabilityInfo info, bool read = false) : this(info.Type)
     {
         var state = read || info.WriteState == NullabilityState.Unknown ? info.ReadState : info.WriteState;
-        IsNullable |= state == NullabilityState.Nullable;
+        if (state != NullabilityState.Unknown)
+        {
+            IsNullable = state == NullabilityState.Nullable;
+        }
         _arguments = info.ElementType is { } element
             ? [new TypeUse(element, read)]
             : Array.ConvertAll(info.GenericTypeArguments, argument => new TypeUse(argument, read));
@@ -175,12 +178,12 @@ internal readonly struct TypeUse
 
     // Cache open declarations, not use-site nullability or closed types. Weak keys
     // let a collectible definition and all its metadata go away together.
-    private static readonly ConditionalWeakTable<Type, Lazy<Dictionary<Type, byte[]>>> s_interfaceFlags = new();
+    private static readonly ConditionalWeakTable<Type, Dictionary<Type, byte[]>> s_interfaceFlags = new();
 
     private static byte[] InterfaceFlags(Type definition, Type contract)
     {
-        var declarations = s_interfaceFlags.GetValue(definition,
-            static type => new Lazy<Dictionary<Type, byte[]>>(() => ReadInterfaceFlags(type))).Value;
+        // Publish only successful reads. A transient file error must not poison later exports.
+        var declarations = s_interfaceFlags.GetValue(definition, ReadInterfaceFlags);
         return declarations.TryGetValue(contract, out var flags) ? flags : [];
     }
 

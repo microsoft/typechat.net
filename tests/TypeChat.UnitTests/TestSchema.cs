@@ -308,6 +308,7 @@ public class TestSchema : TypeChatTest
     {
         [return: MaybeNull] string Find();
         [return: NotNull] string? Read();
+        [return: NotNull] int? Count();
         Task<string?> ReadAsync();
         void Copy([AllowNull] string first, [DisallowNull] string? last);
     }
@@ -318,8 +319,22 @@ public class TestSchema : TypeChatTest
         string schema = TypescriptExporter.GenerateAPI(typeof(IAnnotatedApi)).Schema.Text;
         Assert.Contains("Find(): string | null;", schema);
         Assert.Contains("Read(): string;", schema);
+        Assert.Contains("Count(): number;", schema);
         Assert.Contains("ReadAsync(): string | null;", schema);
         Assert.Contains("Copy(first: string, last: string): void;", schema);
+    }
+
+    public class AnnotatedNumber
+    {
+        [DisallowNull] public int? Value { get; set; }
+    }
+
+    [Fact]
+    public void NullableValueTypeRespectsDisallowNullOnInput()
+    {
+        string schema = TypescriptExporter.GenerateSchema(typeof(AnnotatedNumber)).Schema.Text;
+        Assert.Contains("Value: number;", schema);
+        Assert.Throws<ProgramException>(() => Api.BindResult(typeof(AnnotatedNumber), JsonNode.Parse("""{"Value":null}""")));
     }
 
     public class ConditionalValues
