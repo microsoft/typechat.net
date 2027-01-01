@@ -59,6 +59,10 @@ public static class TypeEx
         return false;
     }
 
+    internal static bool IsJsonStringScalar(this Type type) =>
+        type.IsString() || type.IsDateTime() || type == typeof(Guid) || type == typeof(char) ||
+        type == typeof(Uri) || type == typeof(Version);
+
     public static bool IsNumber(this Type type)
     {
         switch (Type.GetTypeCode(type))

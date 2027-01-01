@@ -9,10 +9,37 @@ namespace Microsoft.TypeChat;
 internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisitor
 {
     private readonly TypeUseContext _types = new();
+    private readonly List<Type> _results = new();
+
+    internal void ValidateSteps(Steps steps) => VisitSteps(steps);
+
+    protected override void VisitStep(FunctionCall function, int stepNumber)
+    {
+        base.VisitStep(function, stepNumber);
+        _results.Add(ResultType(function));
+    }
+
+    private Type ResultType(FunctionCall call)
+    {
+        Type type = api?[call.Name].Method.ReturnType ?? typeof(object);
+        return type.IsTask() ? type.GetGenericType() ?? typeof(void) : type;
+    }
+
+    protected override void VisitResult(ResultReference reference)
+    {
+        if ((uint)reference.Ref >= (uint)_results.Count)
+        {
+            ProgramException.ThrowInvalidResultRef(reference.Ref, _results.Count);
+        }
+        if (_results[reference.Ref] == typeof(void))
+        {
+            ProgramException.ThrowInvalidResultRef(reference.Ref);
+        }
+    }
 
     protected override void VisitFunction(FunctionCall call)
     {
-        var parameters = api?.Get(call.Name)?.Params;
+        var parameters = api?[call.Name].Params;
         if (parameters is not null && parameters.Length != call.Args.Length)
         {
             ProgramException.ThrowArgCountMismatch(call, parameters.Length, call.Args.Length);
@@ -30,7 +57,24 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
                 }
                 continue;
             }
-            if (argument is ArrayExpr or ObjectExpr || parameter.ParameterType.RequiresJsonBinding(argument))
+            if (argument is ResultReference reference)
+            {
+                VisitResult(reference);
+            }
+            Type? result = argument switch
+            {
+                FunctionCall nested => ResultType(nested),
+                ResultReference previous => _results[previous.Ref],
+                _ => null
+            };
+            if (result is not null)
+            {
+                if (result == typeof(void) || !parameter.ParameterType.IsAssignableFrom(result))
+                {
+                    ProgramException.ThrowTypeMismatch(call, parameter, result);
+                }
+            }
+            else
             {
                 Check(argument, _types.Parameter(parameter), parameter.Name, insideObject: false);
             }
@@ -85,8 +129,7 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
             // A custom converter can consume an entirely different wire shape.
             // Only inspect known scalar formats here, never run application reads.
             if (contract.Converter.GetType().Assembly == typeof(JsonSerializer).Assembly &&
-                (type.IsNumber() || type.IsEnum || type.IsString() || type.IsBoolean() ||
-                 type.IsDateTime() || type == typeof(Guid) || type == typeof(char)))
+                (type.IsNumber() || type.IsEnum || type.IsJsonStringScalar() || type.IsBoolean()))
             {
                 CheckScalar(expression, type, path, numberHandling);
             }
@@ -106,8 +149,9 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
         {
             throw Mismatch(type, path);
         }
-        if (type.IsDictionary(out _, out Type valueType))
+        if (type.IsDictionary(out Type keyType, out Type valueType))
         {
+            CheckKeys(obj, keyType, path);
             var item = target.Element(valueType);
             foreach (var pair in obj.Value)
             {
@@ -121,6 +165,35 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
             throw Mismatch(type, path);
         }
         CheckMembers(obj, ResolveContract(contract, obj, path), path);
+    }
+
+    private static void CheckKeys(ObjectExpr obj, Type keyType, string path)
+    {
+        if (keyType == typeof(string) || obj.Value.Count == 0 ||
+            Api.ArgumentOptions.GetConverter(keyType).GetType().Assembly != typeof(JsonSerializer).Assembly)
+        {
+            return;
+        }
+
+        // Use the serializer's property-name rules, which differ from scalar
+        // parsing. Substituting null values avoids running any application reads.
+        var keys = new JsonObject();
+        foreach (string name in obj.Value.Keys)
+        {
+            keys.Add(name, null);
+        }
+        try
+        {
+            keys.Deserialize(typeof(Dictionary<,>).MakeGenericType(keyType, typeof(JsonElement)), Api.ArgumentOptions);
+        }
+        catch (JsonException error)
+        {
+            throw Mismatch(keyType, path + error.Path?.TrimStart('$'), error);
+        }
+        catch (NotSupportedException error)
+        {
+            throw Mismatch(keyType, path, error);
+        }
     }
 
     private void CheckItems(ArrayExpr array, TypeUse item, string path, bool insideObject, JsonNumberHandling? handling)
@@ -145,8 +218,9 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
         {
             string memberPath = $"{path}.{pair.Key}";
             var property = contract.Properties.FirstOrDefault(p => p.Name == pair.Key);
+            bool isNull = pair.Value is ValueExpr { ValueType: JsonValueKind.Null };
             if (property?.AttributeProvider is not MemberInfo member ||
-                !TypescriptExporter.IsInput(property, contract, allowPopulate: pair.Value is not ValueExpr))
+                !TypescriptExporter.IsInput(property, contract, allowPopulate: !isNull))
             {
                 if (ContainsNull(pair.Value))
                 {
@@ -155,7 +229,7 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
                 continue;
             }
             var input = _types.Member(member, property.PropertyType, property);
-            if (pair.Value is ValueExpr { ValueType: JsonValueKind.Null })
+            if (isNull)
             {
                 if (!input.AllowsNull(member))
                 {
@@ -182,7 +256,12 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
         }
         try
         {
-            value.Value.Deserialize(type, options);
+            var parsed = value.Value.Deserialize(type, options);
+            if (value.ValueType == JsonValueKind.Number &&
+                (parsed is double d && double.IsInfinity(d) || parsed is float f && float.IsInfinity(f)))
+            {
+                throw Mismatch(type, path);
+            }
         }
         catch (JsonException error)
         {
@@ -240,6 +319,6 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api) : ProgramVisito
     private static ProgramException InvalidNull(string path) =>
         new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Null is not allowed at {path}.");
 
-    private static ProgramException Mismatch(Type type, string path, JsonException? error = null) =>
+    private static ProgramException Mismatch(Type type, string path, Exception? error = null) =>
         new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Expected {type.Name} at {path}.", error);
 }
