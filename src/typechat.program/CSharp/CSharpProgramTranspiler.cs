@@ -216,8 +216,9 @@ public class CSharpProgramTranspiler
                 string items = string.Join(", ", ((ArrayExpr)expression).Value.Select(item => CompileArgument(item, element, out _)));
                 return $"new object[] {{ {items} }}";
             default:
-                bind = type.NeedsBinding(expression, ResultType(expression) ?? expression.Type);
-                return Compile(expression);
+                var result = ResultType(expression);
+                bind = type.NeedsBinding(expression, result ?? expression.Type);
+                return type.NeedsDeclaredJson(result) ? CompileJsonNode(expression) : Compile(expression);
         }
     }
 

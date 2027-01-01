@@ -20,6 +20,13 @@ internal static class JsonNodeEx
             contract.Kind is JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary;
     }
 
+    // Project a typed result before a mixed collection erases its declaration.
+    // A node returned through a base type or collection interface must stay intact.
+    internal static bool NeedsDeclaredJson(this Type target, Type? result) =>
+        result is not null && (target.GetNullableValueType() ?? target).IsJsonDom() &&
+        !result.IsAssignableFrom(typeof(JsonObject)) && !result.IsAssignableFrom(typeof(JsonArray)) &&
+        result.UseDeclaredContract();
+
     public static JsonNode? ToJsonNode(object? obj, Type? declaredType = null)
     {
         if (obj is null)

@@ -16,6 +16,16 @@ internal static class Extensions
     internal static ArgumentBinding BindingFor(this Type type, Expression expression, out Type? element)
     {
         element = null;
+        if (expression is ValueExpr { ValueType: JsonValueKind.Number } && type.IsObject())
+        {
+            return ArgumentBinding.Json;
+        }
+        if (expression is ArrayExpr && type.IsAssignableFrom(typeof(object[])))
+        {
+            // Preserve numeric tokens without serializing calls, references or nested object literals.
+            element = typeof(object);
+            return ArgumentBinding.Collection;
+        }
         if (expression is FunctionCall or ResultReference ||
             (type.IsAssignableFrom(expression.Type) && !type.IsNullableValueType()))
         {
@@ -50,41 +60,102 @@ internal static class Extensions
         {
             return true;
         }
-        Type value = target.GetNullableValueType() ?? target;
-        if (typeof(JsonNode).IsAssignableFrom(source))
+        if (typeof(JsonNode).IsAssignableFrom(source) ||
+            (collectionItem && (target.GetNullableValueType() ?? target).IsJsonDom()))
         {
-            return value.IsJsonDom()
-                ? value == typeof(JsonElement) || source.IsAssignableFrom(value)
-                : MatchesNodeShape(source, value, reading: true);
-        }
-        if (collectionItem && value.IsJsonDom())
-        {
-            // DOM collections can also receive serialized CLR results.
-            source = source.GetNullableValueType() ?? source;
-            return value == typeof(JsonElement) || source.IsFreeFormJson() ||
-                MatchesNodeShape(value, source, reading: false);
+            return target.CanBindJsonFrom(source);
         }
         return target.CanWidenFrom(source);
     }
 
-    private static bool MatchesNodeShape(Type node, Type type, bool reading)
+    [Flags]
+    private enum JsonShape
     {
+        None = 0, Object = 1, Array = 2, String = 4, Number = 8, Boolean = 16,
+        Scalar = String | Number | Boolean, Any = Scalar | Object | Array
+    }
+
+    internal static bool CanConstruct(this JsonTypeInfo contract) =>
+        contract.CreateObject is not null || contract.ConstructorAttributeProvider is not null;
+
+    // Compare only known wire shapes. Runtime values and application converters
+    // can supply information that isn't available before dispatch.
+    internal static bool CanBindJsonFrom(this Type target, Type source,
+        JsonNumberHandling? handling = null, bool populate = false) =>
+        source != typeof(void) &&
+        (Shape(source, reading: false) & Shape(target, reading: true, handling, populate)) != JsonShape.None;
+
+    private static JsonShape Shape(Type type, bool reading, JsonNumberHandling? handling = null, bool populate = false)
+    {
+        type = type.GetNullableValueType() ?? type;
+        if (type.IsFreeFormJson())
+        {
+            if (type == typeof(JsonObject))
+            {
+                return JsonShape.Object;
+            }
+            if (type == typeof(JsonArray))
+            {
+                return JsonShape.Array;
+            }
+            if (typeof(JsonValue).IsAssignableFrom(type))
+            {
+                return JsonShape.Scalar;
+            }
+            return JsonShape.Any;
+        }
         if (type == typeof(byte[]))
         {
-            return node.IsAssignableFrom(typeof(JsonArray)) || (reading && node == typeof(JsonValue));
+            return reading ? JsonShape.Array | JsonShape.String : JsonShape.Array;
         }
-        // Only the declared node shape is known before dispatch. The serializer
-        // checks its contents (and any application converter) when the call runs.
         var contract = Api.ArgumentOptions.GetTypeInfo(type);
-        return contract.Kind switch
+        switch (contract.Kind)
         {
-            JsonTypeInfoKind.Object => node.IsAssignableFrom(typeof(JsonObject)) &&
-                (!reading || !type.IsAbstract || contract.PolymorphismOptions is not null),
-            JsonTypeInfoKind.Dictionary => node.IsAssignableFrom(typeof(JsonObject)),
-            JsonTypeInfoKind.Enumerable => node.IsAssignableFrom(typeof(JsonArray)),
-            _ => node.IsAssignableFrom(typeof(JsonValue)) ||
-                contract.Converter.GetType().Assembly != typeof(JsonSerializer).Assembly
-        };
+            case JsonTypeInfoKind.Object:
+                if (contract.PolymorphismOptions is null)
+                {
+                    if (reading && !populate && !contract.CanConstruct())
+                    {
+                        return JsonShape.None;
+                    }
+                    if (!reading && type.IsInterface)
+                    {
+                        return JsonShape.Any;
+                    }
+                }
+                return JsonShape.Object;
+            case JsonTypeInfoKind.Dictionary:
+                return JsonShape.Object;
+            case JsonTypeInfoKind.Enumerable:
+                return JsonShape.Array;
+        }
+        if (contract.Converter.GetType().Assembly != typeof(JsonSerializer).Assembly ||
+            type.IsDefined(typeof(JsonConverterAttribute), inherit: false))
+        {
+            return JsonShape.Any;
+        }
+        if (type.IsJsonStringScalar())
+        {
+            return JsonShape.String;
+        }
+        if (type.IsBoolean())
+        {
+            return JsonShape.Boolean;
+        }
+        if (type.IsNumber())
+        {
+            var stringFlags = JsonNumberHandling.AllowReadingFromString;
+            if (type == typeof(double) || type == typeof(float))
+            {
+                stringFlags |= JsonNumberHandling.AllowNamedFloatingPointLiterals;
+            }
+            if (reading && !type.IsEnum && (handling.GetValueOrDefault() & stringFlags) != 0)
+            {
+                return JsonShape.Number | JsonShape.String;
+            }
+            return JsonShape.Number;
+        }
+        return JsonShape.Any;
     }
 
     internal static bool CanWidenFrom(this Type target, Type source)

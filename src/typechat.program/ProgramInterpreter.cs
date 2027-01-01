@@ -96,6 +96,13 @@ public class ProgramInterpreter
         return _callHandlerAsync is not null && type?.IsTask() == true ? type.GetGenericType() : type;
     }
 
+    private Type? ResultType(Expression expression) => expression switch
+    {
+        FunctionCall call => ResultType(call),
+        ResultReference reference => _results[reference.Ref].Type,
+        _ => null
+    };
+
     private dynamic Eval(FunctionCall call)
     {
         dynamic[] args = BindArguments(call, Eval(call.Args));
@@ -138,7 +145,8 @@ public class ProgramInterpreter
                 }
                 return items;
             default:
-                return value;
+                var result = ResultType(expression);
+                return type.NeedsDeclaredJson(result) ? JsonNodeEx.ToJsonNode(value, result) : value;
         }
     }
 
@@ -304,13 +312,7 @@ public class ProgramInterpreter
             }
             return nodes;
         }
-        Type? type = expression switch
-        {
-            FunctionCall call => ResultType(call),
-            ResultReference reference => _results[reference.Ref].Type,
-            _ => null
-        };
-        return JsonNodeEx.ToJsonNode(value, type);
+        return JsonNodeEx.ToJsonNode(value, ResultType(expression));
     }
 
     /// <summary>

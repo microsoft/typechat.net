@@ -103,6 +103,8 @@ public interface IEntryProgram
     JsonElement Element(JsonElement value);
     JsonElement[] Elements(JsonElement[] values);
     IEnumerable<object> Sequence(IEnumerable<object> values);
+    List<string?> NullableNames();
+    List<string> Names(List<string> values);
     ArrayList Legacy(ArrayList values);
     int[] Numbers(int[] values);
     int?[] OptionalNumbers(int?[] values);
@@ -184,6 +186,8 @@ public class TestNullableProgram
         public JsonElement Element(JsonElement value) => Echo(value);
         public JsonElement[] Elements(JsonElement[] values) => Echo(values);
         public IEnumerable<object> Sequence(IEnumerable<object> values) => Echo(values);
+        public List<string?> NullableNames() => Echo(new List<string?> { null });
+        public List<string> Names(List<string> values) => Echo(values);
         public ArrayList Legacy(ArrayList values) => Echo(values);
         public int[] Numbers(int[] values) => Echo(values);
         public int?[] OptionalNumbers(int?[] values) => Echo(values);
@@ -280,13 +284,20 @@ public class TestNullableProgram
         check((T)compiled.Value.Run(api.Implementation));
     }
 
-    public interface IItem { }
+    public interface IItem { int Id { get; set; } }
     public class ItemBase { }
-    public sealed class Item : ItemBase, IItem { }
+    public sealed class Item : ItemBase, IItem { public int Id { get; set; } }
+    public sealed class ExistingItem
+    {
+        [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
+        public IItem Item { get; } = new Item();
+    }
+
     public interface IAssignableApi
     {
         Item Make();
         bool Match(ItemBase first, IItem second, ItemBase[] items);
+        int Populated(ExistingItem value);
         bool Lists(Item first, List<IItem> views, IReadOnlyList<ItemBase> bases, List<List<IItem>> nested);
         bool ReadOnly(Item first, ReadOnlyCollection<IItem> views);
         JsonObject Node();
@@ -298,6 +309,7 @@ public class TestNullableProgram
         public Item Make() => new();
         public bool Match(ItemBase first, IItem second, ItemBase[] items) =>
             ReferenceEquals(first, items[0]) && second is Item && items[1] is Item;
+        public int Populated(ExistingItem value) => value.Item.Id;
         public bool Lists(Item first, List<IItem> views, IReadOnlyList<ItemBase> bases, List<List<IItem>> nested) =>
             ReferenceEquals(first, views[0]) && views[1] is Item && ReferenceEquals(first, bases[0]) &&
             bases[1].GetType() == typeof(ItemBase) && ReferenceEquals(first, nested[0][0]);
@@ -313,6 +325,27 @@ public class TestNullableProgram
                 {"@ref":0},{"@func":"Make"},[{"@ref":0},{"@func":"Make"}]
             ]}]}
             """, new Api<IAssignableApi>(new AssignableApi()), value => Assert.True(value));
+
+    [Fact]
+    public async Task InterfaceLiteralsRequireAnExistingInstanceOrAConstructionContract()
+    {
+        var api = new Api<IAssignableApi>(new AssignableApi());
+        int calls = 0;
+        api.CallCompleted += (_, _, _) => calls++;
+        using var invalid = Json.Parse<Program>("""
+            {"@steps":[{"@func":"Make"},{"@func":"Match","@args":[{"@ref":0},{},[]]}]}
+            """);
+        Assert.False(new FunctionCallValidator<IAssignableApi>(api).ValidateProgram(invalid).Success);
+        Assert.False(new ProgramValidator<IAssignableApi>(api).ValidateProgram(invalid).Success);
+        Assert.Throws<ProgramException>(() => invalid.Run(api));
+        await Assert.ThrowsAsync<ProgramException>(() => invalid.RunAsync(api));
+        Assert.Throws<ProgramException>(() => CSharpProgramTranspiler.GenerateCode(invalid, api.Type));
+        Assert.Equal(0, calls);
+
+        await CheckExecution<IAssignableApi, int>("""
+            {"@steps":[{"@func":"Populated","@args":[{"Item":{"Id":23}}]}]}
+            """, api, id => Assert.Equal(23, id));
+    }
 
     [Fact]
     public Task DirectJsonNodeReferencesPreserveIdentityAsObject() =>
@@ -404,6 +437,8 @@ public class TestNullableProgram
     [InlineData("""{"@func":"Sequence","@args":[[{"@func":"NoObject"}]]}""", "values[0]")]
     [InlineData("""{"@func":"Numbers","@args":[{"@func":"NullableRow"}]}""", "values[0]")]
     [InlineData("""{"@func":"NullableRow"},{"@func":"Sequence","@args":[{"@ref":0}]}""", "values[0]")]
+    [InlineData("""{"@func":"NullableNames"},{"@func":"Names","@args":[{"@ref":0}]}""", "values[0]")]
+    [InlineData("""{"@func":"Labels","@args":[{"key":null}]},{"@func":"Titles","@args":[{"@ref":0}]}""", "values.key")]
     [InlineData("""{"@func":"Inspect","@args":[{"key":null}]},{"@func":"NodeMap","@args":[{"@ref":0}]}""", "values.key")]
     [InlineData("""{"@func":"NodeMap","@args":[{"key":{"@func":"NoObject"}}]}""", "values.key")]
     [InlineData("""{"@func":"Inspect","@args":[{"Names":null}]},{"@func":"Order","@args":[{"@ref":0}]}""", "order.Names")]
@@ -721,6 +756,39 @@ public class TestNullableProgram
         });
 
     [Fact]
+    public async Task UntypedNumericLiteralsKeepTheirTokensInMixedAndNestedArrays()
+    {
+        await CheckExecution<object>("""{"@steps":[{"@func":"Untyped","@args":[9007199254740993]}]}""",
+            value => Assert.Equal("9007199254740993", JsonSerializer.Serialize(value)));
+        await CheckExecution<IEnumerable<object>>("""
+            {"@steps":[
+                {"@func":"Set","@args":[3]},
+                {"@func":"Sequence","@args":[[9007199254740993,{"@ref":0},[1.01234567890123456789]]]}
+            ]}
+            """, values => Assert.Equal("[9007199254740993,3,[1.01234567890123456789]]", JsonSerializer.Serialize(values)));
+        await CheckExecution<IStringAPI, string>("""
+            {"@steps":[{"@func":"concat","@args":[[9007199254740993,{"Key":1}]]}]}
+            """, new Api<IStringAPI>(TextApis.Default), text => Assert.Equal("9007199254740993(Key, 1)", text));
+    }
+
+    [Fact]
+    public Task JsonCollectionElementsKeepDeclaredPolymorphicContracts() =>
+        CheckExecution<JsonElement[]>("""
+            {"@steps":[
+                {"@func":"GetDetail"},
+                {"@func":"Details","@args":[[{"@ref":0}]]},
+                {"@func":"Elements","@args":[[{"@ref":0},{"@func":"GetDetail"},{"@ref":1}]]}
+            ]}
+            """, elements =>
+        {
+            foreach (var element in new[] { elements[0], elements[1], elements[2][0] })
+            {
+                var item = element.Deserialize<CustomItem>(Api.ArgumentOptions);
+                Assert.Equal(37, Assert.IsType<NumberedItem>(item).Revision);
+            }
+        });
+
+    [Fact]
     public void FunctionCallValidationChecksJsonAndCollectionArguments()
     {
         var api = new Api<IEntryProgram>(new EntryProgram());
@@ -764,6 +832,10 @@ public class TestNullableProgram
     [InlineData("Collect", """{"Count":1}""")]
     [InlineData("Collect", "[{}]")]
     [InlineData("Order", """{"Previous":{}}""")]
+    [InlineData("Read", """{"Count":1,"Id":{"@ref":0}}""")]
+    [InlineData("Order", """{"Indexed":{"1":{"@ref":0}}}""")]
+    [InlineData("Order", """{"Quantities":[{"@func":"Inspect","@args":[{}]}]}""")]
+    [InlineData("Order", """{"Entries":{"item":{"@func":"Rows","@args":[[]]}}}""")]
     [InlineData("Order", """{"Entries":{"item":{}}}""")]
     [InlineData("Order", """{"Entries":{"item":{"Count":1,"Labels":{"key":2}}}}""")]
     [InlineData("Order", """{"Detail":{"Number":1,"kind":7}}""")]
@@ -786,7 +858,7 @@ public class TestNullableProgram
         var implementation = new EntryProgram();
         var api = new Api<IEntryProgram>(implementation);
         using var program = Json.Parse<Program>($$"""
-            {"@steps":[{"@func":"Untyped","@args":[1]},{"@func":"{{method}}","@args":[{{argument}}]}]}
+            {"@steps":[{"@func":"Inspect","@args":[{}]},{"@func":"{{method}}","@args":[{{argument}}]}]}
             """);
         Assert.False(new FunctionCallValidator<IEntryProgram>(api).ValidateProgram(program).Success);
         Assert.False(new ProgramValidator<IEntryProgram>(api).ValidateProgram(program).Success);

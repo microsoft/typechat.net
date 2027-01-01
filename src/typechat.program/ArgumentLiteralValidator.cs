@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Collections;
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization.Metadata;
 
@@ -25,54 +26,88 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
         CheckResultItems(value, input, parameter.Name);
     }
 
-    // A JSON node can itself implement the receiving collection interface.
-    // Inspect only known containers, without copying nodes or enumerating application code.
+    // Check exact container types, not subclasses or wrappers whose enumerators
+    // could execute application code. The original collection stays intact.
+    internal static bool IsKnownContainer(object? value)
+    {
+        if (value is Array or JsonArray or JsonObject)
+        {
+            return true;
+        }
+        if (value is not IEnumerable || value is string)
+        {
+            return false;
+        }
+        var type = value.GetType();
+        if (type.IsGenericType)
+        {
+            type = type.GetGenericTypeDefinition();
+        }
+        return type == typeof(List<>) || type == typeof(Dictionary<,>) || type == typeof(HashSet<>) ||
+            type == typeof(Queue<>) || type == typeof(Stack<>) || type == typeof(LinkedList<>) ||
+            type == typeof(ArrayList) || type == typeof(Hashtable) || type == typeof(Queue) || type == typeof(Stack);
+    }
+
     private static void CheckResultItems(object? value, TypeUse input, string path)
     {
-        if (input.Type.IsFreeFormJson())
+        if (input.Type.IsFreeFormJson() || !IsKnownContainer(value))
         {
             return;
         }
-        if (value is JsonObject map && input.Type.IsDictionary(out _, out Type valueType) &&
-            !input.Element(valueType).IsNullable)
+        if (input.Type.IsDictionary(out _, out Type valueType))
         {
-            foreach (var pair in map)
+            var entry = input.Element(valueType);
+            if (value is JsonObject map && !entry.IsNullable)
             {
-                if (pair.Value is null)
+                foreach (var pair in map)
                 {
-                    throw InvalidNull($"{path}.{pair.Key}");
+                    if (pair.Value is null)
+                    {
+                        throw InvalidNull($"{path}.{pair.Key}");
+                    }
+                }
+            }
+            else if (value is IDictionary dictionary)
+            {
+                int index = 0;
+                foreach (DictionaryEntry pair in dictionary)
+                {
+                    if (pair.Value is null || IsKnownContainer(pair.Value))
+                    {
+                        string keyPath = pair.Key is string name ? $"{path}.{name}" : $"{path}[{index}]";
+                        CheckResultItem(pair.Value, entry, keyPath);
+                    }
+                    index++;
                 }
             }
             return;
         }
-        if (value is not (object[] or JsonArray) || !input.Type.IsArrayLike(out Type element))
+        if (value is not IEnumerable items || !input.Type.IsArrayLike(out Type element) ||
+            (element.IsValueType && value is not object[]))
         {
             return;
         }
         var item = input.Element(element);
-        if (value is JsonArray array && !item.IsNullable)
+        int i = 0;
+        foreach (var elementValue in items)
         {
-            int index = array.IndexOf(null);
-            if (index >= 0)
+            if (elementValue is null || IsKnownContainer(elementValue))
             {
-                throw InvalidNull($"{path}[{index}]");
+                CheckResultItem(elementValue, item, $"{path}[{i}]");
             }
+            i++;
         }
-        if (value is not object[] items)
+    }
+
+    private static void CheckResultItem(object? value, TypeUse item, string path)
+    {
+        if (value is null && !item.IsNullable)
         {
-            return;
+            throw InvalidNull(path);
         }
-        for (int i = 0; i < items.Length; i++)
+        if (value is object[] || item.Type.IsInstanceOfType(value))
         {
-            object? elementValue = items[i];
-            if (elementValue is null && !item.IsNullable)
-            {
-                throw InvalidNull($"{path}[{i}]");
-            }
-            if (elementValue is object[] || (elementValue is JsonNode && item.Type.IsInstanceOfType(elementValue)))
-            {
-                CheckResultItems(elementValue, item, $"{path}[{i}]");
-            }
+            CheckResultItems(value, item, path);
         }
     }
 
@@ -176,10 +211,15 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
     };
 
     private void Check(Expression expression, TypeUse target, string path, InputKind kind,
-        JsonNumberHandling? numberHandling = null)
+        JsonNumberHandling? numberHandling = null, bool populate = false)
     {
         if (expression is FunctionCall or ResultReference)
         {
+            if (kind == InputKind.MemberLiteral && ArgumentResultType(expression) is { } source &&
+                !target.Type.CanBindJsonFrom(source, numberHandling, populate))
+            {
+                throw Mismatch(target.Type, path);
+            }
             return;
         }
         if (expression is ValueExpr { ValueType: JsonValueKind.Null })
@@ -253,7 +293,13 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
         {
             throw Mismatch(type, path);
         }
-        CheckMembers(obj, ResolveContract(contract, obj, path), path, kind);
+        var resolved = ResolveContract(contract, obj, path);
+        if (!populate && resolved.Kind == JsonTypeInfoKind.Object && !resolved.CanConstruct())
+        {
+            throw new ProgramException(ProgramException.ErrorCode.TypeMismatch,
+                $"Cannot construct {resolved.Type.Name} from JSON at {path}.");
+        }
+        CheckMembers(obj, resolved, path, kind);
     }
 
     private static void CheckKeys(ObjectExpr obj, Type keyType, string path)
@@ -340,7 +386,8 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
             }
             else if (property.CustomConverter is null)
             {
-                Check(pair.Value, input, memberPath, kind, property.NumberHandling ?? contract.NumberHandling);
+                Check(pair.Value, input, memberPath, kind, property.NumberHandling ?? contract.NumberHandling,
+                    TypescriptExporter.CanPopulate(property, contract));
             }
         }
     }

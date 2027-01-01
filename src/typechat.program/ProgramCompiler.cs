@@ -187,7 +187,8 @@ public class ProgramCompiler
                 return LinqExpression.NewArrayInit(typeof(object), array.Value.Select(item =>
                     LinqExpression.Convert(CompileArgument(item, element), typeof(object))));
             default:
-                return Compile(expression);
+                var result = Compile(expression);
+                return type.NeedsDeclaredJson(result.Type) ? SerializeResult(result) : result;
         }
     }
 
@@ -294,9 +295,12 @@ public class ProgramCompiler
         {
             return LinqExpression.Convert(result, typeof(JsonNode));
         }
-        return LinqExpression.Call(CompilerApi.SerializeMethod.Method,
-            LinqExpression.Convert(result, typeof(object)), LinqExpression.Constant(result.Type, typeof(Type)));
+        return SerializeResult(result);
     }
+
+    private static LinqExpression SerializeResult(LinqExpression result) =>
+        LinqExpression.Call(CompilerApi.SerializeMethod.Method,
+            LinqExpression.Convert(result, typeof(object)), LinqExpression.Constant(result.Type, typeof(Type)));
 
     private LinqExpression CompileReturnValue(LinqExpression retVal)
     {

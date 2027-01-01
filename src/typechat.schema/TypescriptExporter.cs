@@ -724,12 +724,11 @@ public class TypescriptExporter : TypeExporter<Type>
     internal static bool CanAssign(JsonPropertyInfo property) =>
         property.Set is not null || (property.Get is not null && property.AssociatedParameter is not null);
 
-    internal static bool IsInput(JsonPropertyInfo property, JsonTypeInfo contract)
+    internal static bool IsInput(JsonPropertyInfo property, JsonTypeInfo contract) =>
+        CanAssign(property) || CanPopulate(property, contract);
+
+    internal static bool CanPopulate(JsonPropertyInfo property, JsonTypeInfo contract)
     {
-        if (CanAssign(property))
-        {
-            return true;
-        }
         if (property.Get is null ||
             (property.ObjectCreationHandling ?? contract.PreferredPropertyObjectCreationHandling) != JsonObjectCreationHandling.Populate ||
             property.PropertyType.IsValueType)

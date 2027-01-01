@@ -186,11 +186,11 @@ public class Api
         ArgumentVerify.ThrowIfNull(parameter, nameof(parameter));
         Type type = parameter.ParameterType;
         bool assignable = type.IsInstanceOfType(value);
-        if (assignable && (type.IsFreeFormJson() || value is not (object[] or JsonArray or JsonObject)))
+        if (assignable && (type.IsFreeFormJson() || !ArgumentLiteralValidator.IsKnownContainer(value)))
         {
             return value;
         }
-        if (value is not (null or JsonNode or object[]))
+        if (!assignable && value is not (null or JsonNode or object[]))
         {
             return BindResult(type, value);
         }
