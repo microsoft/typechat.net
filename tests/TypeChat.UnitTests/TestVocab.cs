@@ -98,6 +98,28 @@ public class TestVocab : TypeChatTest
         Assert.Contains("Colors", error.Message);
     }
 
+    public record ExternalChoice([property: JsonVocab(Name = "Sizes", Inline = false)] string Size);
+
+    [Fact]
+    public void ExternalVocabularyChangesCannotRedefineAnEmittedAlias()
+    {
+        var sizes = new Vocab("small");
+        using var writer = new StringWriter();
+        var exporter = new TypescriptExporter(writer) { Vocabs = new VocabCollection { { "Sizes", sizes } } };
+        exporter.Export(typeof(ExternalChoice));
+        Assert.Contains("type Sizes = 'small';", writer.ToString());
+
+        sizes.Add("large");
+        Assert.True(exporter.UsedVocabs.Get("Sizes").Vocab.Contains("large"));
+        var error = Assert.Throws<SchemaException>(() => exporter.Export(typeof(Choice)));
+        Assert.Contains("Sizes", error.Message);
+
+        exporter.Clear();
+        writer.GetStringBuilder().Clear();
+        exporter.Export(typeof(ExternalChoice));
+        Assert.Contains("type Sizes = 'small' | 'large';", writer.ToString());
+    }
+
     [Fact]
     public void TestVocabAttribute()
     {

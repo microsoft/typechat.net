@@ -918,10 +918,13 @@ public class TypescriptExporter : TypeExporter<Type>
             }
             string alias = VocabularyName(vocabType.Name);
             _writer.Name(alias);
-            if (_declaredVocabs.Register(vocabType))
+            // Remember the entries we emit, not the mutable vocabulary used for runtime checks.
+            var declaration = _declaredVocabs.Contains(vocabType)
+                ? vocabType : new NamedVocab(vocabType.Name, new Vocab(vocabType.Vocab));
+            if (_declaredVocabs.Register(declaration))
             {
                 _vocabExporter ??= new TypescriptVocabExporter(_writer, new VocabCollection());
-                _vocabExporter.AddPending(new NamedVocab(alias, vocabType.Vocab));
+                _vocabExporter.AddPending(new NamedVocab(alias, declaration.Vocab));
             }
         }
 

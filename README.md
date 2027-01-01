@@ -82,8 +82,10 @@ the input differs. Call `Clear()` before starting a new schema with the same exp
 
 Non-inline vocabularies reserve their names before generated aliases. If a later
 export needs a name already in use, a suffix distinguishes the TypeScript declarations
-without changing the runtime vocabulary name. Conflicting definitions of one
-vocabulary are rejected.
+without changing the runtime vocabulary name. An alias keeps the entries it was
+declared with, even when runtime membership checks use a mutable vocabulary.
+Reusing the alias with different entries raises `SchemaException`. Start a new
+schema after changing the entries.
 
 Registered polymorphic bases use a TypeScript union with the discriminator
 from each declared `System.Text.Json` contract. For example, a subtype
