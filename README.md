@@ -80,6 +80,8 @@ The schema uses a string index signature. JSON null tokens are valid in a
 binding requires nullable values to accept a null entry. TypeScript's index
 signature must also cover named properties, so runtime checks still enforce
 the distinction when a named property permits null but extra values do not.
+An optional discriminator on a polymorphic base is kept separate from this
+index signature, so it does not add `undefined` to the extension values.
 
 When a type is used in both directions, the API schema shares one declaration
 if the shapes match. Otherwise it gives each shape its own name. For example,

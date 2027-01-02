@@ -316,8 +316,7 @@ public class TypescriptExporter : TypeExporter<Type>
         }
         var members = GetMembers(type, result);
         string? baseClassName = baseClass is null ? null : InterfaceName(baseClass, result);
-        if (baseClass is not null && (UsesTypeNameDiscriminator(baseClass) ||
-            members?.Values.Any(p => p?.IsExtensionData == true) == true))
+        if (baseClass is not null && (UsesTypeNameDiscriminator(baseClass) || ExtensionData(members) is not null))
         {
             // Neither a different literal $type nor an index signature widened
             // for a child's named members can override the base declaration.
@@ -778,11 +777,14 @@ public class TypescriptExporter : TypeExporter<Type>
     }
 #endif
 
+    private static JsonPropertyInfo? ExtensionData(Dictionary<MemberInfo, JsonPropertyInfo?>? members) =>
+        members?.Values.FirstOrDefault(p => p?.IsExtensionData == true);
+
     private void ExportMembers(Type type, Dictionary<MemberInfo, JsonPropertyInfo?>? inputs, bool result)
     {
         List<string>? indexTypes = null;
         bool allowExtensionNull = false;
-        var extension = inputs?.Values.FirstOrDefault(p => p?.IsExtensionData == true);
+        var extension = ExtensionData(inputs);
         if (extension?.AttributeProvider is MemberInfo storage)
         {
             indexTypes = [JsonDataType(typeof(JsonElement), argument: false)];
@@ -1061,10 +1063,17 @@ public class TypescriptExporter : TypeExporter<Type>
 
     private void ExportConcreteVariant(Type type, string key, object? id, bool result, bool optional)
     {
+        var members = GetMembers(type, result);
+        bool optionalTag = optional || id is null;
         _writer.EOL().SOL().Or().Space().StartBlock().PushIndent();
-        _writer.SOL().Variable(key, id is null ? "never" : JsonSerializer.Serialize(id),
-            nullable: optional || id is null).EOL();
-        ExportMembers(type, GetMembers(type, result), result);
+        _writer.SOL().Variable(key, id is null ? "never" : JsonSerializer.Serialize(id), nullable: optionalTag).EOL();
+        if (optionalTag && ExtensionData(members) is not null)
+        {
+            // Without exactOptionalPropertyTypes the tag includes undefined,
+            // which is not a JSON extension value.
+            _writer.PopIndent().SOL().RBrace().Append(" & ").StartBlock().PushIndent();
+        }
+        ExportMembers(type, members, result);
         _writer.PopIndent().SOL().RBrace();
     }
 

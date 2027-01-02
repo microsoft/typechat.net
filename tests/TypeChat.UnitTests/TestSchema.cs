@@ -507,6 +507,24 @@ public class TestSchema : TypeChatTest
         Assert.Matches(@"interface Circle\s*\{[^}]*Id: string;", schema);
     }
 
+    [JsonDerivedType(typeof(TaggedEntry), "tagged")]
+    public class OpenEntry
+    {
+        public int Id { get; set; }
+        [JsonExtensionData] public Dictionary<string, JsonElement> Extra { get; set; } = [];
+    }
+
+    public class TaggedEntry : OpenEntry { }
+
+    [Fact]
+    public void OptionalDiscriminatorDoesNotWidenTheExtensionIndex()
+    {
+        string schema = TypescriptExporter.GenerateSchema(typeof(OpenEntry)).Schema.Text;
+        Assert.Matches(@"type OpenEntry =\s*\| \{\s*\$type\?: never;\s*\} & \{[^}]*\[key: string\]: JsonElement \| null;", schema);
+        Assert.Contains("""{ $type: "tagged"; } & TaggedEntry""", schema);
+        Assert.DoesNotContain("undefined", schema);
+    }
+
     [JsonDerivedType(typeof(Middle), "middle")]
     public abstract class Root
     {
