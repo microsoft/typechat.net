@@ -50,18 +50,23 @@ public class AssemblyReferences : HashSet<string>
             }
             return;
         }
-        Add(type);
-        if (type.BaseType is { } parent)
-        {
-            AddSignatureType(parent);
-        }
-        foreach (var contract in type.GetInterfaces())
-        {
-            AddSignatureType(contract);
-        }
         if (type.IsConstructedGenericType)
         {
+            // Walk inheritance once on the definition, not on every expansion
+            // of its type arguments. The supplied arguments are visited below.
             AddSignatureType(type.GetGenericTypeDefinition());
+        }
+        else
+        {
+            Add(type);
+            if (type.BaseType is { } parent)
+            {
+                AddSignatureType(parent);
+            }
+            foreach (var contract in type.GetInterfaces())
+            {
+                AddSignatureType(contract);
+            }
         }
         foreach (var argument in type.GetGenericArguments())
         {
