@@ -422,6 +422,37 @@ public class TestSchema : TypeChatTest
     }
 
     [Fact]
+    public void ExtensionDataIsAnIndexSignatureNotANamedDictionary()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(TestNullableProgram.IExtensionProgram)).Schema.Text;
+        Assert.Contains("Capture(entry: ExtensionEntry): ExtensionEntry;", schema);
+        Assert.Contains("Title: string;", schema);
+        Assert.DoesNotContain("Extra:", schema);
+        Assert.Matches(@"interface ExtensionEntry\s*\{[^}]*\[key: string\]: JsonElement \| null;", schema);
+        Assert.Matches(@"interface NullableExtensions\s*\{[^}]*\[key: string\]: JsonElement \| null;", schema);
+        Assert.Matches(@"interface StrictExtensions\s*\{[^}]*\[key: string\]: JsonElement;", schema);
+    }
+
+    public record WrappedValue(JsonValue[] Values);
+
+    public interface IWrappedValueApi
+    {
+        WrappedValue Echo(WrappedValue value);
+    }
+
+    [Fact]
+    public void JsonValueOutputsCanCarryMoreThanScalarInputs()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(IEntryProgram)).Schema.Text;
+        Assert.Contains("Scalar(value: (string | number | boolean)): JsonElement;", schema);
+        Assert.Contains("WrappedEntry(): JsonElement;", schema);
+        schema = TypescriptExporter.GenerateAPI(typeof(IWrappedValueApi)).Schema.Text;
+        Assert.Contains("Echo(value: WrappedValueInput): WrappedValue;", schema);
+        Assert.Contains("Values: (string | number | boolean)[];", schema);
+        Assert.Contains("Values: JsonElement[];", schema);
+    }
+
+    [Fact]
     public void DiscriminatorsBelongToTheDeclaredBaseNotTheRuntimeClass()
     {
         var detail = new NumberedItem();

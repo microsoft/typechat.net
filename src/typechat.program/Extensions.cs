@@ -100,7 +100,9 @@ internal static class Extensions
             }
             if (typeof(JsonValue).IsAssignableFrom(type))
             {
-                return JsonShape.Scalar;
+                // JsonValue.Create<T> can wrap an object or array. Only JSON
+                // deserialized into a JsonValue is restricted to scalars.
+                return reading ? JsonShape.Scalar : JsonShape.Any;
             }
             return JsonShape.Any;
         }

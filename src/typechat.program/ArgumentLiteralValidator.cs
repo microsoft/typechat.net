@@ -351,8 +351,14 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
 
     private void CheckMembers(ObjectExpr obj, JsonTypeInfo contract, string path, InputKind kind)
     {
+        bool? allowExtensionNull = null;
         foreach (var property in contract.Properties)
         {
+            if (property.IsExtensionData && property.AttributeProvider is MemberInfo storage &&
+                TypescriptExporter.IsInput(property, contract))
+            {
+                allowExtensionNull = _types.Member(storage, property.PropertyType, property).AllowsExtensionNull;
+            }
             if (property.IsRequired && !obj.Value.ContainsKey(property.Name))
             {
                 throw new ProgramException(ProgramException.ErrorCode.TypeMismatch,
@@ -362,7 +368,17 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
         foreach (var pair in obj.Value)
         {
             string memberPath = $"{path}.{pair.Key}";
-            var property = contract.Properties.FirstOrDefault(p => p.Name == pair.Key);
+            // Extension entries are siblings of the named properties, even
+            // when the key happens to match the storage member's own name.
+            var property = contract.Properties.FirstOrDefault(p => !p.IsExtensionData && p.Name == pair.Key);
+            if (property is null && allowExtensionNull is bool allowNull)
+            {
+                if (!allowNull && pair.Value is ValueExpr { ValueType: JsonValueKind.Null })
+                {
+                    throw InvalidNull(memberPath);
+                }
+                continue;
+            }
             if (property?.AttributeProvider is not MemberInfo member || !TypescriptExporter.IsInput(property, contract))
             {
                 // Serialization includes computed getters that deserialization ignores.

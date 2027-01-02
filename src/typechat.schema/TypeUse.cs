@@ -56,6 +56,11 @@ internal readonly struct TypeUse
     // A non-nullable JsonElement can itself serialize as the JSON null token.
     public bool AllowsJsonNull(bool result) => IsNullable || (result && Type == typeof(JsonElement));
 
+    // Extension data in JsonObject and JsonElement bags can hold a JSON null
+    // token. An object dictionary stores a CLR null and needs a nullable value.
+    public bool AllowsExtensionNull => Type.IsJsonDom() ||
+        (Type.IsDictionary(out _, out var value) && (value == typeof(JsonElement) || Element(value).IsNullable));
+
     public TypeUse(Type type)
     {
         Type = type.GetNullableValueType() ?? type;

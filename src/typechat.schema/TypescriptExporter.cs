@@ -316,9 +316,11 @@ public class TypescriptExporter : TypeExporter<Type>
         }
         var members = GetMembers(type, result);
         string? baseClassName = baseClass is null ? null : InterfaceName(baseClass, result);
-        if (baseClass is not null && UsesTypeNameDiscriminator(baseClass))
+        if (baseClass is not null && (UsesTypeNameDiscriminator(baseClass) ||
+            members?.Values.Any(p => p?.IsExtensionData == true) == true))
         {
-            // The child's literal $type cannot override a different literal in its base.
+            // Neither a different literal $type nor an index signature widened
+            // for a child's named members can override the base declaration.
             baseClassName = null;
         }
         else if (baseClass is not null && members is not null && GetMembers(baseClass, result) is { } inherited)
@@ -664,7 +666,7 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 return false;
             }
-            if (!input || property.AttributeProvider is not MemberInfo member)
+            if (!input || property.IsExtensionData || property.AttributeProvider is not MemberInfo member)
             {
                 continue;
             }
@@ -683,6 +685,10 @@ public class TypescriptExporter : TypeExporter<Type>
                 {
                     return false;
                 }
+            }
+            if (argument.Type == typeof(JsonValue))
+            {
+                return false;
             }
         }
         return true;
@@ -715,7 +721,7 @@ public class TypescriptExporter : TypeExporter<Type>
             }
             if (result ? IsOutput(property) : IsInput(property, contract))
             {
-                members.Add(member, result ? null : property);
+                members.Add(member, result && !property.IsExtensionData ? null : property);
             }
         }
         return members;
@@ -725,7 +731,8 @@ public class TypescriptExporter : TypeExporter<Type>
         property.Set is not null || (property.Get is not null && property.AssociatedParameter is not null);
 
     internal static bool IsInput(JsonPropertyInfo property, JsonTypeInfo contract) =>
-        CanAssign(property) || CanPopulate(property, contract);
+        property.IsExtensionData ? property.Get is not null && property.Set is not null :
+            CanAssign(property) || CanPopulate(property, contract);
 
     internal static bool CanPopulate(JsonPropertyInfo property, JsonTypeInfo contract)
     {
@@ -773,18 +780,42 @@ public class TypescriptExporter : TypeExporter<Type>
 
     private void ExportMembers(Type type, Dictionary<MemberInfo, JsonPropertyInfo?>? inputs, bool result)
     {
+        List<string>? indexTypes = null;
+        bool allowExtensionNull = false;
+        var extension = inputs?.Values.FirstOrDefault(p => p?.IsExtensionData == true);
+        if (extension?.AttributeProvider is MemberInfo storage)
+        {
+            indexTypes = [JsonDataType(typeof(JsonElement), argument: false)];
+            allowExtensionNull = _types.Member(storage, extension.PropertyType, extension, result).AllowsExtensionNull;
+            if (allowExtensionNull)
+            {
+                indexTypes.Add("null");
+            }
+        }
         IEnumerable<MemberInfo> members = inputs?.Keys ?? type.GetProperties(MemberFlags)
             .Cast<MemberInfo>().Concat(type.GetFields(MemberFlags)).Where(member => !member.IsIgnore());
         foreach (MemberInfo member in members)
         {
+            if (inputs?[member]?.IsExtensionData == true)
+            {
+                continue;
+            }
             if (member is PropertyInfo property && !property.IsAbstract())
             {
-                ExportVariable(property, property.PropertyType, inputs?[member], result);
+                ExportVariable(property, property.PropertyType, inputs?[member], result, indexTypes);
             }
             else if (member is FieldInfo field)
             {
-                ExportVariable(field, field.FieldType, inputs?[member], result);
+                ExportVariable(field, field.FieldType, inputs?[member], result, indexTypes);
             }
+        }
+        if (indexTypes is not null)
+        {
+            if (IncludeComments && !allowExtensionNull && indexTypes.Contains("null"))
+            {
+                _writer.SOL().Comment("Only the named properties marked nullable can be null.");
+            }
+            _writer.SOL().Variable("[key: string]", string.Join(" | ", indexTypes.Distinct())).EOL();
         }
     }
 
@@ -850,18 +881,31 @@ public class TypescriptExporter : TypeExporter<Type>
         return (variable, optional, allowsNull && (input is null || CanAssign(input)));
     }
 
-    private void ExportVariable(MemberInfo member, Type type, JsonPropertyInfo? input, bool result)
+    private void ExportVariable(MemberInfo member, Type type, JsonPropertyInfo? input, bool result, List<string>? indexTypes)
     {
         var (variable, optional, nullable) = MemberShape(member, type, input, result);
         ExportComments(member, optional, result);
         _writer.SOL().Name(PropertyKey(member.PropertyName()), optional).Colon().Space();
         if (!variable.Type.IsString() || !ExportJsonVocab(member))
         {
-            _writer.Name(DataType(variable, result));
+            string name = DataType(variable, result);
+            _writer.Name(name);
+            // TypeScript checks named properties against the index signature too.
+            // In particular, interfaces do not implicitly have a JSON indexer.
+            if (indexTypes is not null && !variable.Type.IsFreeFormJson() &&
+                Typescript.Types.ToPrimitive(variable.Type) is null)
+            {
+                indexTypes.Add(name);
+            }
         }
         if (nullable)
         {
             _writer.Space().Or().Space().Append("null");
+            indexTypes?.Add("null");
+        }
+        if (optional)
+        {
+            indexTypes?.Add("undefined");
         }
         _writer.EOS();
     }
@@ -1058,9 +1102,9 @@ public class TypescriptExporter : TypeExporter<Type>
             .Append($"string | number | boolean | {{ [key: string]: {json} | null }} | {element}[]").EOS();
     }
 
-    private string JsonDataType(Type type, bool argument)
+    private string JsonDataType(Type type, bool argument, bool result = false)
     {
-        if (type == typeof(JsonValue))
+        if (type == typeof(JsonValue) && !result)
         {
             return "(string | number | boolean)";
         }
@@ -1087,7 +1131,7 @@ public class TypescriptExporter : TypeExporter<Type>
         }
         if (type.IsFreeFormJson())
         {
-            return TypeNameMapper?.Invoke(type) ?? JsonDataType(type, argument);
+            return TypeNameMapper?.Invoke(type) ?? JsonDataType(type, argument, result);
         }
 
         if (type.IsDictionary(out Type keyType, out Type valueType))

@@ -72,6 +72,15 @@ when the CLR type is not nullable. A result member omitted by `WhenWritingDefaul
 `WhenWritingNull` is optional, not an instruction to write `null`. These
 conditions do not change which inputs are required.
 
+`[JsonExtensionData]` entries appear alongside named properties, not under the
+storage member's name. For example, `{"Title":"item","Extra":42}` stores `42`
+under the key `Extra` even when the extension dictionary is itself named `Extra`.
+The schema uses a string index signature. JSON null tokens are valid in a
+`JsonElement` dictionary or `JsonObject`. For an `object` dictionary, program
+binding requires nullable values to accept a null entry. TypeScript's index
+signature must also cover named properties, so runtime checks still enforce
+the distinction when a named property permits null but extra values do not.
+
 When a type is used in both directions, the API schema shares one declaration
 if the shapes match. Otherwise it gives each shape its own name. For example,
 `Save(order: OrderInput): Order` lets `Order` expose a calculated `Total`
@@ -317,6 +326,9 @@ Nested calls and `@ref` results support implicit numeric widening, such as an
 `int` result passed to a `double` parameter. They do not narrow numbers or
 coerce strings to numbers. A `JsonNode` result can bind to a compatible JSON
 contract, such as a `JsonObject` passed to a typed object parameter.
+`JsonValue` inputs accept scalar literals. A `JsonValue` returned by a method
+can also wrap an object or array. The program checks its actual JSON shape
+at execution before passing it to a typed consumer.
 When a call returns `null`, the receiving parameter or collection element must
 allow null. For example, a returned `JsonArray` containing `[null, 1]` can bind
 to `int?[]` but not `int[]`. Writing `[null, 1]` directly as a program argument
@@ -347,8 +359,9 @@ against the receiving input contract before calling that method. This includes
 results embedded in objects and collections. Keys such as `@func` and `@ref`
 in returned JSON are data, not new program instructions. A producer can run
 before its invalid result is rejected; the receiving method does not run.
-Application converters read values only at execution.
-Non-nullable and `[Required]` input members reject null. An `object`, `JsonElement`
+Application converters read values only at execution. The program checks JSON
+input, not every member of the object graph returned by a custom converter.
+Non-nullable and `[Required]` input members reject explicit JSON null. An `object`, `JsonElement`
 or `JsonNode` argument literal can contain `{"items":[null]}` but not `[[null]]`.
 `JsonObject` and `JsonArray` retain their object and array shapes.
 When binding a serialized result, the program ignores output-only members such

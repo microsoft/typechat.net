@@ -94,6 +94,9 @@ public interface IEntryProgram
     JsonObject? NoObject();
     JsonObject? OptionalObject(JsonObject? value);
     JsonObject[] Objects(JsonObject[] values);
+    JsonValue WrappedEntry();
+    JsonValue WrappedNumbers();
+    JsonValue Scalar(JsonValue value);
     JsonNode Document(JsonNode value);
     JsonArray Rows(JsonArray values);
     JsonArray NullableRow();
@@ -176,6 +179,9 @@ public class TestNullableProgram
         public JsonObject? NoObject() => Echo<JsonObject?>(null);
         public JsonObject? OptionalObject(JsonObject? value) => Echo(value);
         public JsonObject[] Objects(JsonObject[] values) => Echo(values);
+        public JsonValue WrappedEntry() => Echo(JsonValue.Create(new { Count = 3, Id = 42 }));
+        public JsonValue WrappedNumbers() => Echo(JsonValue.Create(new[] { 5, 7 }));
+        public JsonValue Scalar(JsonValue value) => Echo(value);
         public JsonNode Document(JsonNode value) => Echo(value);
         public JsonArray Rows(JsonArray values) => Echo(values);
         public JsonArray NullableRow() => Echo(new JsonArray(null, 1));
@@ -423,7 +429,110 @@ public class TestNullableProgram
             ]}
             """, values => Assert.Same(values[0], values[1]));
 
+    public sealed class ExtensionEntry
+    {
+        public string Title { get; set; } = "default";
+        [JsonExtensionData] public Dictionary<string, JsonElement> Extra { get; set; } = [];
+    }
+
+    public sealed class NullableExtensions
+    {
+        [JsonExtensionData] public Dictionary<string, object?> Extra { get; set; } = [];
+    }
+
+    public sealed class StrictExtensions
+    {
+        [JsonExtensionData] public Dictionary<string, object> Extra { get; set; } = [];
+    }
+
+    public sealed class NodeExtensions
+    {
+        [JsonExtensionData] public JsonObject Extra = new();
+    }
+
+    public sealed class IgnoredExtensions
+    {
+        [JsonExtensionData] public Dictionary<string, JsonElement> Extra { get; } = [];
+    }
+
+    public interface IExtensionProgram
+    {
+        ExtensionEntry Capture(ExtensionEntry entry);
+        NullableExtensions Nullable(NullableExtensions entry);
+        StrictExtensions Strict(StrictExtensions entry);
+        JsonObject Produce();
+    }
+
+    private sealed class ExtensionProgram : IExtensionProgram
+    {
+        public ExtensionEntry Capture(ExtensionEntry entry) => entry;
+        public NullableExtensions Nullable(NullableExtensions entry) => entry;
+        public StrictExtensions Strict(StrictExtensions entry) => entry;
+        public JsonObject Produce() => new() { ["Extra"] = 42, ["note"] = null };
+    }
+
+    [Fact]
+    public async Task ExtensionDataUsesFlattenedKeysAndPreservesJsonNull()
+    {
+        var api = new Api<IExtensionProgram>(new ExtensionProgram());
+        await CheckExecution<IExtensionProgram, ExtensionEntry>("""
+            {"@steps":[{"@func":"Capture","@args":[{"Title":"named","Extra":42,"nested":[null],"note":null}]}]}
+            """, api, entry =>
+        {
+            Assert.Equal("named", entry.Title);
+            Assert.False(entry.Extra.ContainsKey("Title"));
+            Assert.Equal(42, entry.Extra["Extra"].GetInt32());
+            Assert.Equal(JsonValueKind.Null, entry.Extra["nested"][0].ValueKind);
+            Assert.Equal(JsonValueKind.Null, entry.Extra["note"].ValueKind);
+        });
+        await CheckExecution<IExtensionProgram, ExtensionEntry>("""
+            {"@steps":[{"@func":"Produce"},{"@func":"Capture","@args":[{"@ref":0}]}]}
+            """, api, entry => Assert.Equal(JsonValueKind.Null, entry.Extra["note"].ValueKind));
+        await CheckExecution<IExtensionProgram, NullableExtensions>("""
+            {"@steps":[{"@func":"Nullable","@args":[{"note":null}]}]}
+            """, api, entry => Assert.Null(entry.Extra["note"]));
+    }
+
     [Theory]
+    [InlineData("Strict", """{"note":null}""")]
+    [InlineData("Capture", """{"Title":null}""")]
+    [InlineData("Capture", """{"extra":{"@ref":1}}""")]
+    public void ExtensionDataDoesNotDisableInputOrReferenceChecks(string method, string argument)
+    {
+        var api = new Api<IExtensionProgram>(new ExtensionProgram());
+        using var program = Json.Parse<Program>($$"""{"@steps":[{"@func":"{{method}}","@args":[{{argument}}]}]}""");
+        Assert.False(new FunctionCallValidator<IExtensionProgram>(api).ValidateProgram(program).Success);
+        Assert.False(new ProgramValidator<IExtensionProgram>(api).ValidateProgram(program).Success);
+        Assert.Throws<ProgramException>(() => program.Run(api));
+    }
+
+    [Fact]
+    public void OnlyActiveExtensionDataCapturesUnknownNulls()
+    {
+        var node = JsonNode.Parse("""{"note":null}""");
+        var entry = Assert.IsType<NodeExtensions>(Api.BindResult(typeof(NodeExtensions), node));
+        Assert.True(entry.Extra.ContainsKey("note"));
+        Assert.Null(entry.Extra["note"]);
+        Assert.Throws<ProgramException>(() => Api.BindResult(typeof(IgnoredExtensions), node));
+    }
+
+    [Fact]
+    public async Task JsonValueResultsCanSerializeAsObjectsAndArrays()
+    {
+        await CheckExecution<ProgramEntry>("""
+            {"@steps":[{"@func":"WrappedEntry"},{"@func":"Read","@args":[{"@ref":0}]}]}
+            """, entry => Assert.Equal(42, entry.Id));
+        await CheckExecution<ProgramOrder>("""
+            {"@steps":[{"@func":"Order","@args":[{"Previous":{"@func":"WrappedEntry"}}]}]}
+            """, order => Assert.Equal(42, order.Previous.Id));
+        await CheckExecution<int[]>("""
+            {"@steps":[{"@func":"Numbers","@args":[{"@func":"WrappedNumbers"}]}]}
+            """, numbers => Assert.Equal([5, 7], numbers));
+    }
+
+    [Theory]
+    [InlineData("""{"@func":"Read","@args":[{"@func":"WrappedNumbers"}]}""", "entry")]
+    [InlineData("""{"@func":"WrappedEntry"},{"@func":"Numbers","@args":[{"@ref":0}]}""", "values")]
     [InlineData("""{"@func":"Inspect","@args":[{"Count":1,"Category":null}]},{"@func":"Read","@args":[{"@ref":0}]}""", "Category")]
     [InlineData("""{"@func":"Read","@args":[{"@func":"Inspect","@args":[{"Count":1,"Title":null}]}]}""", "Title")]
     [InlineData("""{"@func":"Inspect","@args":[{"Count":1,"Names":[null]}]},{"@func":"Collect","@args":[[{"@ref":0}]]}""", "Names[0]")]
@@ -808,6 +917,8 @@ public class TestNullableProgram
 
     [Theory]
     [InlineData("Inspect", "[1]")]
+    [InlineData("Scalar", "{}")]
+    [InlineData("Scalar", "[]")]
     [InlineData("Inspect", """{"nested":[{"@ref":1}]}""")]
     [InlineData("Sequence", """[{"@ref":2}]""")]
     [InlineData("Untyped", """{"@func":"Inspect","@args":[{"x":{"@ref":3}}]}""")]
