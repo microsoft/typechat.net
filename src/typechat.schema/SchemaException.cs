@@ -10,7 +10,8 @@ public class SchemaException : Exception
     public enum ErrorCode
     {
         VocabNotFound,
-        ValueNotInVocab
+        ValueNotInVocab,
+        UnsupportedType
     }
 
     private readonly ErrorCode _errorCode;

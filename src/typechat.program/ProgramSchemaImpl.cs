@@ -211,12 +211,14 @@ public partial class ValueExpr : Expression
         }
     }
 
-    internal JsonNode ToJsonNode()
+    internal JsonNode? ToJsonNode()
     {
         switch (Value.ValueKind)
         {
             default:
                 throw new ProgramException(ProgramException.ErrorCode.JsonValueTypeNotSupported, $"{Value.ValueKind}");
+            case JsonValueKind.Null:
+                return null;
             case JsonValueKind.True:
                 return true;
             case JsonValueKind.False:
@@ -224,7 +226,8 @@ public partial class ValueExpr : Expression
             case JsonValueKind.String:
                 return Value.GetString();
             case JsonValueKind.Number:
-                return Value.GetDouble();
+                // Preserve the token until the target serializer selects a numeric type.
+                return JsonValue.Create(Value.Clone());
         }
     }
 

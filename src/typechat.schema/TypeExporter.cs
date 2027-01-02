@@ -61,7 +61,7 @@ public abstract class TypeExporter<T>
     /// <returns></returns>
     public bool IsExported(T type) => _exportedTypes.Contains(type);
 
-    public void Export(T type)
+    public virtual void Export(T type)
     {
         AddPending(type);
         ExportPending();

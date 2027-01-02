@@ -12,7 +12,8 @@ public class ProgramInterpreter
 {
     private static readonly dynamic[] s_emptyArray = new dynamic[0];
 
-    private readonly List<dynamic> _results;
+    private readonly List<(dynamic Value, Type? Type)> _results;
+    private ApiTypeInfo? _api;
     private Func<string, dynamic[], dynamic>? _callHandler;
     private Func<string, dynamic[], Task<dynamic>>? _callHandlerAsync;
 
@@ -21,7 +22,7 @@ public class ProgramInterpreter
     /// </summary>
     public ProgramInterpreter()
     {
-        _results = new List<dynamic>();
+        _results = new();
     }
 
     /// <summary>
@@ -36,7 +37,7 @@ public class ProgramInterpreter
         ArgumentVerify.ThrowIfNull(program, nameof(program));
         ArgumentVerify.ThrowIfNull(callHandler, nameof(callHandler));
 
-        Clear();
+        Initialize(program, callHandler.Target as Api, allowAsync: false);
 
         _callHandler = callHandler;
         Steps steps = program.Steps;
@@ -44,7 +45,7 @@ public class ProgramInterpreter
         {
             FunctionCall call = steps.Calls[i];
             dynamic result = Eval(call);
-            _results.Add(result);
+            _results.Add((result, ResultType(call)));
         }
         return GetResult();
     }
@@ -61,7 +62,7 @@ public class ProgramInterpreter
         ArgumentVerify.ThrowIfNull(program, nameof(program));
         ArgumentVerify.ThrowIfNull(callHandlerAsync, nameof(callHandlerAsync));
 
-        Clear();
+        Initialize(program, callHandlerAsync.Target as Api, allowAsync: true);
         _callHandlerAsync = callHandlerAsync;
 
         Steps steps = program.Steps;
@@ -69,13 +70,15 @@ public class ProgramInterpreter
         {
             FunctionCall call = steps.Calls[i];
             dynamic result = await EvalAsync(call).ConfigureAwait(false);
-            _results.Add(result);
+            _results.Add((result, ResultType(call)));
         }
         return GetResult();
     }
 
-    private void Clear()
+    private void Initialize(Program program, Api? api, bool allowAsync)
     {
+        _api = api?.TypeInfo;
+        new ArgumentLiteralValidator(_api, allowAsync).Visit(program);
         _results.Clear();
         _callHandler = null;
         _callHandlerAsync = null;
@@ -83,21 +86,68 @@ public class ProgramInterpreter
 
     private dynamic? GetResult()
     {
-        dynamic? result = (_results.Count > 0) ? _results[_results.Count - 1] : null;
+        dynamic? result = (_results.Count > 0) ? _results[_results.Count - 1].Value : null;
         return result;
     }
 
+    private Type? ResultType(FunctionCall call)
+    {
+        var type = _api?.Get(call.Name)?.Method.ReturnType;
+        return _callHandlerAsync is not null && type?.IsTask() == true ? type.GetGenericType() : type;
+    }
+
+    private Type? ResultType(Expression expression) => expression switch
+    {
+        FunctionCall call => ResultType(call),
+        ResultReference reference => _results[reference.Ref].Type,
+        _ => null
+    };
+
     private dynamic Eval(FunctionCall call)
     {
-        dynamic[] args = Eval(call.Args);
+        dynamic[] args = BindArguments(call, Eval(call.Args));
         dynamic result = _callHandler(call.Name, args);
         return result;
     }
 
     private async Task<dynamic> EvalAsync(FunctionCall call)
     {
-        dynamic[] args = await EvalAsync(call.Args).ConfigureAwait(false);
+        dynamic[] args = BindArguments(call, await EvalAsync(call.Args).ConfigureAwait(false));
         return await _callHandlerAsync(call.Name, args);
+    }
+
+    private dynamic[] BindArguments(FunctionCall call, dynamic[] args)
+    {
+        var parameters = _api?.Get(call.Name)?.Params;
+        if (parameters is not null && parameters.Length == args.Length)
+        {
+            for (int i = 0; i < args.Length; ++i)
+            {
+                var value = PrepareArgument(call.Args[i], (object?)args[i], parameters[i].ParameterType);
+                args[i] = Api.BindArgument(parameters[i], value);
+            }
+        }
+        return args;
+    }
+
+    private object? PrepareArgument(Expression expression, object? value, Type type)
+    {
+        switch (type.BindingFor(expression, out var element))
+        {
+            case ArgumentBinding.Json:
+                return ToJsonNode(expression, value);
+            case ArgumentBinding.Collection:
+                var array = (ArrayExpr)expression;
+                var items = (object?[])value;
+                for (int i = 0; i < items.Length; i++)
+                {
+                    items[i] = PrepareArgument(array.Value[i], items[i], element);
+                }
+                return items;
+            default:
+                var result = ResultType(expression);
+                return type.NeedsDeclaredJson(result) ? JsonNodeEx.ToJsonNode(value, result) : value;
+        }
     }
 
     private dynamic Eval(Expression expr)
@@ -188,6 +238,8 @@ public class ProgramInterpreter
         {
             default:
                 throw new ProgramException(ProgramException.ErrorCode.JsonValueTypeNotSupported, $"{expr.Value.ValueKind}");
+            case JsonValueKind.Null:
+                return null;
             case JsonValueKind.True:
                 return true;
             case JsonValueKind.False:
@@ -214,9 +266,8 @@ public class ProgramInterpreter
         JsonObject jsonObject = new JsonObject();
         foreach (var property in expr.Value)
         {
-            dynamic result = Eval(property.Value);
-            JsonNode node = ToJsonNode(result);
-            jsonObject.Add(property.Key, node);
+            object? result = Eval(property.Value);
+            jsonObject.Add(property.Key, ToJsonNode(property.Value, result));
         }
         return jsonObject;
     }
@@ -226,9 +277,8 @@ public class ProgramInterpreter
         JsonObject jsonObj = new JsonObject();
         foreach (var property in expr.Value)
         {
-            dynamic result = await EvalAsync(property.Value).ConfigureAwait(false);
-            JsonNode node = ToJsonNode(result);
-            jsonObj.Add(property.Key, node);
+            object? result = await EvalAsync(property.Value).ConfigureAwait(false);
+            jsonObj.Add(property.Key, ToJsonNode(property.Value, result));
         }
         return jsonObj;
     }
@@ -239,7 +289,30 @@ public class ProgramInterpreter
         {
             ProgramException.ThrowInvalidResultRef(expr.Ref, _results.Count);
         }
-        return _results[expr.Ref];
+        return _results[expr.Ref].Value;
+    }
+
+    private JsonNode? ToJsonNode(Expression expression, object? value)
+    {
+        if (expression is ValueExpr { ValueType: JsonValueKind.Number } number)
+        {
+            return number.ToJsonNode();
+        }
+        if (expression is ObjectExpr)
+        {
+            // A literal was just built for this use, unlike a callback result.
+            return (JsonObject)value;
+        }
+        if (expression is ArrayExpr array && value is object[] items)
+        {
+            var nodes = new JsonArray();
+            for (int i = 0; i < items.Length; ++i)
+            {
+                nodes.Add(ToJsonNode(array.Value[i], items[i]));
+            }
+            return nodes;
+        }
+        return JsonNodeEx.ToJsonNode(value, ResultType(expression));
     }
 
     /// <summary>

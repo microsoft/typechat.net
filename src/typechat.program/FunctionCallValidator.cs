@@ -38,41 +38,10 @@ public class FunctionCallValidator<TApi> : ProgramVisitor, IProgramValidator
         }
     }
 
-    protected override void VisitFunction(FunctionCall functionCall)
+    protected override void VisitSteps(Steps steps)
     {
-        try
-        {
-            // Verify function exists
-            ApiMethod method = _api.TypeInfo[functionCall.Name];
-            // Verify that parameter counts etc match
-            ValidateArgs(functionCall, method, functionCall.Args);
-            // Continue visiting to handle any nested calls
-            base.VisitFunction(functionCall);
-            return;
-        }
-        catch (ProgramException)
-        {
-            throw;
-        }
-        catch { }
-        ProgramException.ThrowFunctionNotFound(functionCall.Name);
-    }
-
-    private void ValidateArgs(FunctionCall call, ApiMethod methodInfo, Expression[] args)
-    {
-        int expectedCount = (methodInfo.Params is not null) ? methodInfo.Params.Length : 0;
-        int actualCount = (args is not null) ? args.Length : 0;
-        if (actualCount != expectedCount)
-        {
-            ProgramException.ThrowArgCountMismatch(call, expectedCount, actualCount);
-        }
-        for (int i = 0; i < args.Length; ++i)
-        {
-            Type actualType = args[i].Type;
-            if (!methodInfo.Params[i].IsMatchingType(actualType))
-            {
-                ProgramException.ThrowTypeMismatch(call, methodInfo.Params[i], actualType);
-            }
-        }
+        // Each validation owns its step and result state, even on a shared translator.
+        new ArgumentLiteralValidator(_api.TypeInfo).ValidateSteps(steps);
+        base.VisitSteps(steps);
     }
 }

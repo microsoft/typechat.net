@@ -41,9 +41,11 @@ public abstract class ConsoleApp : IInputHandler
         {
             Console.Write(ConsolePrompt);
             string? input = await ReadLineAsync(cancelToken).ConfigureAwait(false);
-            input = input.Trim();
-            if (!string.IsNullOrEmpty(input) &&
-                !await EvalInputAsync(input, cancelToken).ConfigureAwait(false))
+            if (IsStop(input?.Trim()))
+            {
+                break;
+            }
+            if (!string.IsNullOrWhiteSpace(input) && !await EvalInputAsync(input, cancelToken).ConfigureAwait(false))
             {
                 break;
             }
@@ -57,9 +59,7 @@ public abstract class ConsoleApp : IInputHandler
         while (!cancelToken.IsCancellationRequested &&
               (line = reader.ReadLine()) is not null)
         {
-            line = line.Trim();
-            if (line.Length == 0 ||
-               line.StartsWith(CommentPrefix))
+            if (string.IsNullOrWhiteSpace(line) || IsComment(line))
             {
                 continue;
             }
@@ -70,6 +70,10 @@ public abstract class ConsoleApp : IInputHandler
         }
     }
 
+    private bool IsComment(string line) => CommentPrefix == "#"
+        ? line == "#" || line.StartsWith("# ", StringComparison.Ordinal)
+        : line.TrimStart().StartsWith(CommentPrefix, StringComparison.Ordinal);
+
     /// <summary>
     /// Return false if should exit
     /// </summary>
@@ -77,26 +81,17 @@ public abstract class ConsoleApp : IInputHandler
     {
         try
         {
-            if (input.StartsWith(CommandPrefix))
+            string command = input.Trim();
+            if (command.StartsWith(CommandPrefix, StringComparison.Ordinal))
             {
-                return await EvalCommandAsync(input, cancelToken).ConfigureAwait(false);
+                return await EvalCommandAsync(command, cancelToken).ConfigureAwait(false);
             }
-            return await EvalLineAsync(input, cancelToken).ConfigureAwait(false);
+            await ProcessInputAsync(input, cancelToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             OnException(input, ex);
         }
-        return true;
-    }
-
-    private async Task<bool> EvalLineAsync(string input, CancellationToken cancelToken)
-    {
-        if (IsStop(input))
-        {
-            return false;
-        }
-        await ProcessInputAsync(input, cancelToken).ConfigureAwait(false);
         return true;
     }
 
@@ -134,11 +129,10 @@ public abstract class ConsoleApp : IInputHandler
     public async Task<string?> ReadLineAsync(CancellationToken cancelToken = default)
     {
 #if NET7_0_OR_GREATER
-        string? line = await Console.In.ReadLineAsync(cancelToken).ConfigureAwait(false);
+        return await Console.In.ReadLineAsync(cancelToken).ConfigureAwait(false);
 #else
-        string? line = await Console.In.ReadLineAsync().ConfigureAwait(false);
+        return await Console.In.ReadLineAsync().ConfigureAwait(false);
 #endif
-        return (line is not null) ? line.Trim() : line;
     }
 
     public async Task WriteLineAsync(string? value)

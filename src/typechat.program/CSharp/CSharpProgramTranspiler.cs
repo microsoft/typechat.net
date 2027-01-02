@@ -16,6 +16,7 @@ namespace Microsoft.TypeChat.CSharp;
 public class CSharpProgramTranspiler
 {
     private const string DefaultClassName = "Program";
+    private static readonly string ArgumentOptions = $"{CSharpLang.TypeName(typeof(Api))}.{nameof(Api.ArgumentOptions)}";
     private static readonly string[] s_standardNamespaces = new[] { "System", "System.Text", "System.Text.Json", "System.Text.Json.Nodes" };
 
     private readonly Type _apiType;
@@ -23,6 +24,8 @@ public class CSharpProgramTranspiler
     private readonly List<string> _namespaces;
     private string _className;
     private readonly List<string> _blocks;
+    private readonly List<Type> _resultTypes = new();
+    private readonly Dictionary<MethodInfo, string> _parameterFields = new();
     private int _objectId = 0;
     private int _minIndent = 0;
 
@@ -61,6 +64,7 @@ public class CSharpProgramTranspiler
     internal string ApiVarName { get; set; } = "api";
     internal string ResultVarPrefix { get; set; } = "step";
     internal string MethodName { get; set; } = "Run";
+    internal HashSet<ApiMethod> UsedMethods { get; } = new();
 
     public IList<string> Namespaces => _namespaces;
 
@@ -73,22 +77,16 @@ public class CSharpProgramTranspiler
     {
         ArgumentVerify.ThrowIfNull(program, nameof(program));
 
+        // The supplied ApiTypeInfo can acquire new methods after construction.
+        new ArgumentLiteralValidator(_apiTypeInfo, allowAsync: false).Visit(program);
+        Clear();
         var (buffer, writer) = BeginBlock();
         {
             _minIndent = 1;
             writer.Using(_namespaces);
-            writer.Using(_apiType.Namespace);
             writer.BeginClass(_className);
             {
                 writer.Append(CompileProgramMethods(program));
-                //
-                // Emit all blocks generated during compilation
-                //
-                writer.EOL();
-                foreach (string block in _blocks)
-                {
-                    writer.Append(block).EOL();
-                }
             }
             writer.EndClass();
         }
@@ -98,7 +96,11 @@ public class CSharpProgramTranspiler
     private void Clear()
     {
         _objectId = 0;
+        _minIndent = 0;
         _blocks.Clear();
+        _resultTypes.Clear();
+        _parameterFields.Clear();
+        UsedMethods.Clear();
     }
 
     private string CompileProgramMethods(Program program)
@@ -112,9 +114,27 @@ public class CSharpProgramTranspiler
             writer.EndDeclareMethod();
             writer.BeginMethodBody();
             {
+                _minIndent = 2;
                 Compile(writer, program.Steps);
+                // Object factories need the API and earlier step results in scope.
+                foreach (string block in _blocks)
+                {
+                    writer.EOL().Append(block);
+                }
             }
             writer.EndMethodBody();
+
+            // typeof(T) alone cannot distinguish nullable reference type arguments.
+            // Resolve the selected overload once per generated class, not on every call.
+            foreach (var field in _parameterFields)
+            {
+                var method = field.Key;
+                string owner = CSharpLang.TypeName(method.DeclaringType);
+                string types = string.Join(", ", method.GetParameters().Select(p => $"typeof({CSharpLang.TypeName(p.ParameterType)})"));
+                writer.SOL().Append($"private static readonly global::System.Reflection.ParameterInfo[] {field.Value} = ")
+                    .Append($"typeof({owner}).GetMethod({CSharpLang.String(method.Name)}, new global::System.Type[] {{ {types} }}).GetParameters();")
+                    .EOL();
+            }
         }
         return EndBlock(buffer, writer, false);
     }
@@ -127,6 +147,7 @@ public class CSharpProgramTranspiler
             writer.SOL();
             writer.Local(ResultVar(i), CSharpLang.Types.Var, isArray: false, assign: true);
             Compile(writer, calls[i], false);
+            _resultTypes.Add(_apiTypeInfo[calls[i].Name].Method.ReturnType);
         }
         if (!steps.Calls.IsNullOrEmpty())
         {
@@ -146,6 +167,7 @@ public class CSharpProgramTranspiler
     private void Compile(CSharpWriter writer, FunctionCall function, bool inline)
     {
         var apiInfo = _apiTypeInfo[function.Name];
+        UsedMethods.Add(apiInfo);
         writer.BeginMethodCall(ApiVarName, function.Name);
         {
             CompileArgs(writer, function, apiInfo.Params);
@@ -156,10 +178,6 @@ public class CSharpProgramTranspiler
     private void CompileArgs(CSharpWriter writer, FunctionCall function, ParameterInfo[] paramsInfo)
     {
         Expression[] expressions = function.Args;
-        if (expressions.IsNullOrEmpty())
-        {
-            return;
-        }
         if (paramsInfo.Length != expressions.Length)
         {
             ProgramException.ThrowArgCountMismatch(function, paramsInfo.Length, expressions.Length);
@@ -167,33 +185,40 @@ public class CSharpProgramTranspiler
 
         for (int i = 0; i < expressions.Length; ++i)
         {
-            ParameterInfo param = paramsInfo[i];
-
             if (i > 0) { writer.ArgSep(); }
-            switch (expressions[i])
+            var parameter = paramsInfo[i];
+            string argument = CompileArgument(expressions[i], parameter.ParameterType, out bool bind);
+            if (bind)
             {
-                default:
-                    writer.Append(Compile(expressions[i]));
-                    break;
-
-                case ArrayExpr arrayExpr:
-                    writer.Append(
-                        Compile(arrayExpr, param.ParameterType.IsArray ?
-                                param.ParameterType.GetElementType().Name :
-                                null)
-                    );
-                    break;
-
-                case ObjectExpr objExpr:
-                    var jsonObjExpr = Compile(objExpr);
-                    if (!param.CanBeDeserialized())
-                    {
-                        // Can't deserialize an object to a primitive type
-                        ProgramException.ThrowTypeMismatch(function, param, objExpr.Type);
-                    }
-                    CastFromJsonObject(writer, jsonObjExpr, paramsInfo[i].ParameterType);
-                    break;
+                var method = (MethodInfo)parameter.Member;
+                if (!_parameterFields.TryGetValue(method, out var field))
+                {
+                    field = "parameters" + _parameterFields.Count;
+                    _parameterFields.Add(method, field);
+                }
+                string target = CSharpLang.TypeName(parameter.ParameterType);
+                argument = $"({target}){CSharpLang.TypeName(typeof(Api))}.{nameof(Api.BindArgument)}({field}[{i}], (object)({argument}))";
             }
+            writer.Append(argument);
+        }
+    }
+
+    private string CompileArgument(Expression expression, Type type, out bool bind)
+    {
+        switch (type.BindingFor(expression, out var element))
+        {
+            case ArgumentBinding.Json:
+                bind = true;
+                string node = CompileJsonNode(expression);
+                return expression is ValueExpr ? $"(JsonNode)({node})" : node;
+            case ArgumentBinding.Collection:
+                bind = true;
+                string items = string.Join(", ", ((ArrayExpr)expression).Value.Select(item => CompileArgument(item, element, out _)));
+                return $"new object[] {{ {items} }}";
+            default:
+                var result = ResultType(expression);
+                bind = type.NeedsBinding(expression, result ?? expression.Type);
+                return type.NeedsDeclaredJson(result) ? CompileJsonNode(expression) : Compile(expression);
         }
     }
 
@@ -214,7 +239,7 @@ public class CSharpProgramTranspiler
                 return Compile(value);
 
             case ArrayExpr array:
-                return Compile(array, CSharpLang.Types.Dynamic);
+                return $"new object[] {{ {string.Join(", ", array.Value.Select(item => Compile(item)))} }}";
 
             case ObjectExpr obj:
                 return Compile(obj);
@@ -227,6 +252,8 @@ public class CSharpProgramTranspiler
         {
             default:
                 throw new ProgramException(ProgramException.ErrorCode.JsonValueTypeNotSupported, $"{expr.Value.ValueKind}");
+            case JsonValueKind.Null:
+                return "null";
             case JsonValueKind.True:
                 return CSharpLang.Types.True;
             case JsonValueKind.False:
@@ -240,38 +267,11 @@ public class CSharpProgramTranspiler
 
     private string Compile(ResultReference resultRef)
     {
+        if (resultRef.Ref >= _resultTypes.Count)
+        {
+            ProgramException.ThrowInvalidResultRef(resultRef.Ref, _resultTypes.Count);
+        }
         return ResultVar(resultRef.Ref);
-    }
-
-    private string Compile(ArrayExpr arrayExpr, string type)
-    {
-        var (sw, writer) = BeginBlock();
-        {
-            Compile(writer, arrayExpr.Value, type);
-        }
-        return EndBlock(sw, writer, false);
-    }
-
-    private string Compile(Expression[] expressions, string type = null)
-    {
-        var (sw, writer) = BeginBlock();
-        {
-            Compile(writer, expressions, type);
-        }
-        return EndBlock(sw, writer, false);
-    }
-
-    private void Compile(CSharpWriter writer, Expression[] expressions, string type)
-    {
-        writer.BeginArray(type);
-        {
-            for (int i = 0; i < expressions.Length; ++i)
-            {
-                if (i > 0) { writer.ArgSep(); }
-                writer.Append(Compile(expressions[i]));
-            }
-        }
-        writer.EndArray();
     }
 
     /// <summary>
@@ -286,40 +286,17 @@ public class CSharpProgramTranspiler
         string methodName = "NewJsonObject_" + _objectId;
         var (buffer, writer) = BeginBlock();
         {
-            writer.DeclareMethod(methodName, nameof(JsonObject));
+            writer.SOL().Append(nameof(JsonObject)).Space().Append(methodName).LParan().RParan().EOL();
             writer.BeginMethodBody();
             {
                 writer.SOL();
                 writer.Local(jsonObj, nameof(JsonObject), false, true).New(nameof(JsonObject)).Semicolon().EOL();
                 foreach (var property in objectExpr.Value)
                 {
-                    switch (property.Value)
-                    {
-                        default:
-                            break;
-
-                        case FunctionCall call:
-                            AddJsonProperty(
-                                writer,
-                                jsonObj,
-                                property.Key,
-                                Compile(call),
-                                _apiTypeInfo[call.Name].ReturnType.ParameterType
-                            );
-                            break;
-
-                        case ValueExpr value:
-                            AddJsonProperty(writer, jsonObj, property.Key, Compile(value), value.Type);
-                            break;
-
-                        case ArrayExpr array:
-                            AddJsonProperty(writer, jsonObj, property.Key, Compile(array), typeof(Array));
-                            break;
-
-                        case ObjectExpr obj:
-                            AddJsonProperty(writer, jsonObj, property.Key, Compile(obj));
-                            break;
-                    }
+                    writer.SOL();
+                    writer.BeginMethodCall(jsonObj, "Add");
+                    writer.Literal(property.Key).ArgSep().Append(CompileJsonNode(property.Value));
+                    writer.EndMethodCall();
                 }
                 writer.Return(jsonObj);
             }
@@ -332,44 +309,34 @@ public class CSharpProgramTranspiler
         return methodName + "()";
     }
 
-    private void AddJsonProperty(CSharpWriter writer, string jsonObj, string key, string value, Type? valueType = null)
+    private string CompileJsonNode(Expression expression)
     {
-        writer.SOL();
-        writer.BeginMethodCall(jsonObj, "Add");
+        if (expression is ValueExpr { ValueType: JsonValueKind.Number } number)
         {
-            writer.Literal(key).ArgSep();
-            if (valueType is not null)
-            {
-                if (valueType.IsString() ||
-                    valueType.IsPrimitive)
-                {
-                    writer.Append(value);
-                }
-                else
-                {
-                    //
-                    // Direct cast not available. Serialize to JsonNode first
-                    //
-                    writer.StaticCall("JsonSerializer.SerializeToNode", value, CSharpLang.TypeOf(valueType.Name));
-                }
-            }
-            else
-            {
-                writer.Append(value);
-            }
+            return $"JsonNode.Parse({CSharpLang.String(number.Value.GetRawText())})";
         }
-        writer.EndMethodCall();
+        if (expression is ArrayExpr array)
+        {
+            string items = string.Join(", ", array.Value.Select(CompileJsonNode));
+            return $"new JsonArray(new JsonNode[] {{ {items} }})";
+        }
+        string value = Compile(expression);
+        Type? resultType = ResultType(expression);
+        if (resultType is null || resultType.IsConvertibleToJsonNode())
+        {
+            return value;
+        }
+        // Inferred T preserves the API's declared type for both calls and step variables.
+        string input = resultType.UseDeclaredContract() ? value : $"(object)({value})";
+        return $"JsonSerializer.SerializeToNode({input}, {ArgumentOptions})";
     }
 
-    private void CastFromJsonObject(CSharpWriter writer, string jsonObj, Type type)
+    private Type? ResultType(Expression expression) => expression switch
     {
-        if (!typeof(JsonObject).IsAssignableFrom(type))
-        {
-            string targetType = type.Name;
-            writer.Cast(targetType);
-            writer.StaticCall("JsonSerializer.Deserialize", jsonObj, CSharpLang.TypeOf(targetType));
-        }
-    }
+        FunctionCall call => _apiTypeInfo[call.Name].Method.ReturnType,
+        ResultReference reference => _resultTypes[reference.Ref],
+        _ => null
+    };
 
     private string ResultVar(int resultNumber) => ResultVarPrefix + (resultNumber + 1);
 

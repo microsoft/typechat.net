@@ -29,6 +29,10 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
     {
         ArgumentVerify.ThrowIfNull(config, nameof(config));
         config.Validate();
+        if (string.IsNullOrWhiteSpace(model?.Name ?? config.Model))
+        {
+            throw new ArgumentException($"Set {OpenAIConfig.VariableNames.OPENAI_MODEL} or supply a model or deployment name.", nameof(model));
+        }
 
         _config = config;
         _model = model ?? _config.Model;
@@ -61,19 +65,18 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         cancelToken.ThrowIfCancellationRequested();
 
         double? temperature = GetRequestTemperature(settings ?? s_defaultSettings);
-        string apiToken = _config.HasTokenProvider ? await _config.ApiTokenProvider.GetAccessTokenAsync(cancelToken) : null;
         if (_useResponsesApi)
         {
             var responsesRequest = CreateResponsesRequest(prompt, settings);
             responsesRequest.temperature = temperature;
-            var (responsesResponse, responsesRaw) = await _client.GetJsonResponseWithRawAsync<ResponsesRequest, ResponsesResponse>(_endPoint, responsesRequest, _config.MaxRetries, _config.MaxPauseMs, apiToken, cancelToken).ConfigureAwait(false);
-            return new LanguageModelResponse(responsesResponse.GetText(), BuildResponsesInfo(responsesResponse, responsesRaw));
+            var reply = await _client.GetJsonResponseAsync(_endPoint, responsesRequest, _config.MaxRetries, _config.MaxPauseMs, _config.ApiTokenProvider, cancelToken).ConfigureAwait(false);
+            return ReadResponsesCompletion(reply);
         }
 
         var request = CreateRequest(prompt, settings);
         request.temperature = temperature;
-        var (response, raw) = await _client.GetJsonResponseWithRawAsync<Request, Response>(_endPoint, request, _config.MaxRetries, _config.MaxPauseMs, apiToken, cancelToken).ConfigureAwait(false);
-        return new LanguageModelResponse(response.GetText(), BuildChatInfo(response, raw));
+        var response = await _client.GetJsonResponseAsync(_endPoint, request, _config.MaxRetries, _config.MaxPauseMs, _config.ApiTokenProvider, cancelToken).ConfigureAwait(false);
+        return ReadChatCompletion(response);
     }
 
     private static double? GetRequestTemperature(TranslationSettings settings)
@@ -257,23 +260,6 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         }
     }
 
-    private struct Response
-    {
-        public string? model { get; set; }
-        public ResponseChoice[] choices { get; set; }
-        public Usage? usage { get; set; }
-
-        public string GetText()
-        {
-            string response = null;
-            if (choices is not null && choices.Length > 0)
-            {
-                response = choices[0].message.content;
-            }
-            return response ?? string.Empty;
-        }
-    }
-
     // A request message. 'content' is either a string (text only) or an array of
     // ContentPart (multimodal). System.Text.Json serializes the object by its runtime type.
     private struct Message
@@ -323,21 +309,6 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
             }
             return false;
         }
-    }
-
-    private struct Usage
-    {
-        public int? prompt_tokens { get; set; }
-        public int? completion_tokens { get; set; }
-        public int? total_tokens { get; set; }
-        public TokenDetails? prompt_tokens_details { get; set; }
-        public TokenDetails? completion_tokens_details { get; set; }
-    }
-
-    private struct TokenDetails
-    {
-        public int? cached_tokens { get; set; }
-        public int? reasoning_tokens { get; set; }
     }
 
     // A single content part for a Chat Completions multimodal message.
@@ -407,18 +378,6 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         }
     }
 
-    private struct ResponseChoice
-    {
-        public ResponseMessage message { get; set; }
-        public string? finish_reason { get; set; }
-    }
-
-    private struct ResponseMessage
-    {
-        public string role { get; set; }
-        public string content { get; set; }
-    }
-
     // Request for the OpenAI Responses API. Uses 'input' (array of messages) instead of 'messages',
     // and 'max_output_tokens' instead of 'max_tokens'.
     private struct ResponsesRequest
@@ -439,121 +398,180 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         }
     }
 
-    private struct ResponsesResponse
-    {
-        public string? model { get; set; }
-        public string? status { get; set; }
-        public OutputItem[] output { get; set; }
-        public ResponsesUsage? usage { get; set; }
-        public IncompleteDetails? incomplete_details { get; set; }
+    // Inspect the envelope before converting individual fields. A malformed field must
+    // not discard the raw reply or unrelated diagnostics that were successfully read.
+    private static JsonElement Field(JsonElement obj, string name) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) ? value : default;
 
-        public string GetText()
+    private static bool HasValue(JsonElement value) =>
+        value.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null);
+
+    private static bool TryReadString(JsonElement value, out string? text)
+    {
+        text = null;
+        if (value.ValueKind != JsonValueKind.String)
         {
-            StringBuilder text = new StringBuilder();
-            if (output is not null)
-            {
-                foreach (OutputItem item in output)
-                {
-                    if (item.type == "message" && item.content is not null)
-                    {
-                        foreach (OutputContent content in item.content)
-                        {
-                            if (content.type == "output_text" && content.text is not null)
-                            {
-                                text.Append(content.text);
-                            }
-                        }
-                    }
-                }
-            }
-            return text.ToString();
-        }
-    }
-
-    private struct OutputItem
-    {
-        public string? type { get; set; }
-        public string? role { get; set; }
-        public OutputContent[] content { get; set; }
-    }
-
-    private struct OutputContent
-    {
-        public string? type { get; set; }
-        public string? text { get; set; }
-    }
-
-    private struct IncompleteDetails
-    {
-        public string? reason { get; set; }
-    }
-
-    private struct ResponsesUsage
-    {
-        public int? input_tokens { get; set; }
-        public int? output_tokens { get; set; }
-        public int? total_tokens { get; set; }
-        public TokenDetails? input_tokens_details { get; set; }
-        public TokenDetails? output_tokens_details { get; set; }
-    }
-
-    private static CompletionInfo BuildChatInfo(Response response, string raw)
-    {
-        var info = new CompletionInfo
-        {
-            Model = response.model,
-            Raw = ParseRaw(raw),
-            FinishReason = NormalizeChatFinishReason((response.choices is not null && response.choices.Length > 0) ? response.choices[0].finish_reason : null)
-        };
-        if (response.usage is Usage u)
-        {
-            info.Usage = new TokenUsage(
-                u.prompt_tokens ?? 0,
-                u.completion_tokens ?? 0,
-                u.total_tokens ?? 0,
-                u.prompt_tokens_details?.cached_tokens,
-                u.completion_tokens_details?.reasoning_tokens);
-        }
-        return info;
-    }
-
-    private static CompletionInfo BuildResponsesInfo(ResponsesResponse response, string raw)
-    {
-        var info = new CompletionInfo
-        {
-            Model = response.model,
-            Raw = ParseRaw(raw),
-            FinishReason = NormalizeResponsesFinishReason(response.status, response.incomplete_details?.reason)
-        };
-        if (response.usage is ResponsesUsage u)
-        {
-            info.Usage = new TokenUsage(
-                u.input_tokens ?? 0,
-                u.output_tokens ?? 0,
-                u.total_tokens ?? 0,
-                u.input_tokens_details?.cached_tokens,
-                u.output_tokens_details?.reasoning_tokens);
-        }
-        return info;
-    }
-
-    private static JsonElement? ParseRaw(string raw)
-    {
-        if (string.IsNullOrEmpty(raw))
-        {
-            return null;
+            return false;
         }
         try
         {
-            // Match the leniency of the response deserializer (real APIs are strict, but be forgiving).
-            var options = new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
-            using JsonDocument doc = JsonDocument.Parse(raw, options);
-            return doc.RootElement.Clone();
+            text = value.GetString();
+            return true;
         }
-        catch (JsonException)
+        catch (InvalidOperationException)
         {
+            // JsonElement defers decoding escaped surrogate pairs until GetString.
+            return false;
+        }
+    }
+
+    private static (CompletionInfo Info, bool Malformed) ReadCompletionInfo(JsonElement response, bool responsesApi)
+    {
+        var model = Field(response, "model");
+        var usage = Field(response, "usage");
+        bool malformed = !TryReadString(model, out var name) && HasValue(model);
+        var info = new CompletionInfo { Raw = response, Model = name };
+        if (usage.ValueKind != JsonValueKind.Object)
+        {
+            return (info, malformed || HasValue(usage));
+        }
+
+        int? Count(JsonElement source, string name)
+        {
+            if (HasValue(source) && source.ValueKind != JsonValueKind.Object)
+            {
+                malformed = true;
+            }
+            var value = Field(source, name);
+            if (!HasValue(value))
+            {
+                return null;
+            }
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int count))
+            {
+                return count;
+            }
+            malformed = true;
             return null;
         }
+
+        info.Usage = new TokenUsage(
+            Count(usage, responsesApi ? "input_tokens" : "prompt_tokens") ?? 0,
+            Count(usage, responsesApi ? "output_tokens" : "completion_tokens") ?? 0,
+            Count(usage, "total_tokens") ?? 0,
+            Count(Field(usage, responsesApi ? "input_tokens_details" : "prompt_tokens_details"), "cached_tokens"),
+            Count(Field(usage, responsesApi ? "output_tokens_details" : "completion_tokens_details"), "reasoning_tokens"));
+        return (info, malformed);
+    }
+
+    private static LanguageModelResponse ReadChatCompletion(JsonElement response)
+    {
+        var (info, malformed) = ReadCompletionInfo(response, responsesApi: false);
+        var choices = Field(response, "choices");
+        if (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0 ||
+            choices[0].ValueKind != JsonValueKind.Object)
+        {
+            throw CompletionError("Chat Completions returned no choices.", info);
+        }
+        JsonElement choice = choices[0];
+        var reason = Field(choice, "finish_reason");
+        if (TryReadString(reason, out var finishReason))
+        {
+            info.FinishReason = NormalizeChatFinishReason(finishReason);
+        }
+        else if (HasValue(reason))
+        {
+            malformed = true;
+        }
+        var message = Field(choice, "message");
+        var role = Field(message, "role");
+        bool hasContent = TryReadString(Field(message, "content"), out var content);
+        if (HasValue(role) && !TryReadString(role, out _))
+        {
+            throw CompletionError("Chat Completions returned a malformed message role.", info, content);
+        }
+        if (!hasContent)
+        {
+            throw CompletionError("Chat Completions returned no message text.", info);
+        }
+        if (malformed)
+        {
+            throw CompletionError("Chat Completions returned malformed metadata.", info, content);
+        }
+        return new LanguageModelResponse(content, info);
+    }
+
+    private static LanguageModelResponse ReadResponsesCompletion(JsonElement response)
+    {
+        var (info, malformed) = ReadCompletionInfo(response, responsesApi: true);
+        var status = Field(response, "status");
+        var details = Field(response, "incomplete_details");
+        // Compatible endpoints may omit status. An explicit failure takes precedence over usable text.
+        bool incomplete = IsIncomplete(status) || HasValue(details) || HasValue(Field(response, "error"));
+        StringBuilder? fragments = null;
+        var output = Field(response, "output");
+        if (output.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in output.EnumerateArray())
+            {
+                incomplete |= IsIncomplete(Field(item, "status"));
+                if (OutputType(item, ref malformed) != "message")
+                {
+                    continue;
+                }
+                var role = Field(item, "role");
+                malformed |= HasValue(role) && !TryReadString(role, out _);
+                var content = Field(item, "content");
+                if (content.ValueKind != JsonValueKind.Array || content.GetArrayLength() == 0)
+                {
+                    malformed = true;
+                    continue;
+                }
+                foreach (var part in content.EnumerateArray())
+                {
+                    if (OutputType(part, ref malformed) != "output_text" ||
+                        !TryReadString(Field(part, "text"), out var value))
+                    {
+                        malformed = true;
+                        continue;
+                    }
+                    (fragments ??= new StringBuilder()).Append(value);
+                }
+            }
+        }
+        string? text = fragments?.ToString();
+        info.FinishReason = incomplete ? IncompleteFinishReason(details) :
+            HasValue(status) ? CompletionFinishReason.Stop : null;
+        if (incomplete)
+        {
+            throw CompletionError("Responses API did not complete the response.", info, text);
+        }
+        if (malformed || text is null)
+        {
+            throw CompletionError(malformed ? "Responses API returned a malformed response." :
+                "Responses API returned no text.", info, text);
+        }
+        return new LanguageModelResponse(text, info);
+    }
+
+    private static string? OutputType(JsonElement item, ref bool malformed)
+    {
+        malformed |= !TryReadString(Field(item, "type"), out var type) || string.IsNullOrWhiteSpace(type);
+        return type;
+    }
+
+    private static bool IsIncomplete(JsonElement status) =>
+        HasValue(status) && (!TryReadString(status, out var value) || value != "completed");
+
+    private static JsonException CompletionError(string message, CompletionInfo info, string? partialText = null)
+    {
+        var error = new JsonException(message);
+        error.Data[CompletionInfo.ExceptionDataKey] = info;
+        if (partialText is not null)
+        {
+            new FailureInfo { ResponseText = partialText }.AttachTo(error);
+        }
+        return error;
     }
 
     private static CompletionFinishReason? NormalizeChatFinishReason(string? reason)
@@ -569,20 +587,18 @@ public class LanguageModel : ILanguageModelWithMetadata, IDisposable
         };
     }
 
-    private static CompletionFinishReason? NormalizeResponsesFinishReason(string? status, string? incompleteReason)
+    private static CompletionFinishReason IncompleteFinishReason(JsonElement details)
     {
-        return status switch
+        if (TryReadString(Field(details, "reason"), out var reason))
         {
-            "completed" => CompletionFinishReason.Stop,
-            "incomplete" => incompleteReason switch
+            return reason switch
             {
                 "max_output_tokens" => CompletionFinishReason.Length,
                 "content_filter" => CompletionFinishReason.ContentFilter,
                 _ => CompletionFinishReason.Other,
-            },
-            null => (CompletionFinishReason?)null,
-            _ => CompletionFinishReason.Other,
-        };
+            };
+        }
+        return CompletionFinishReason.Other;
     }
 
     protected virtual void Dispose(bool disposing)

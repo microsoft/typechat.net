@@ -32,6 +32,24 @@ public class VocabCollection : IVocabCollection
         _vocabs.Add(vocab.Name, vocab);
     }
 
+    internal NamedVocab Register(NamedVocab vocab, bool snapshot = false)
+    {
+        if (!_vocabs.TryGetValue(vocab.Name, out var existing))
+        {
+            if (snapshot)
+            {
+                vocab = new NamedVocab(vocab.Name, new Vocab(vocab.Vocab));
+            }
+            Add(vocab);
+            return vocab;
+        }
+        if (!existing.Vocab.SequenceEqual(vocab.Vocab))
+        {
+            throw new SchemaException($"Conflicting definitions for vocabulary '{vocab.Name}'.");
+        }
+        return existing;
+    }
+
     /// <summary>
     /// Add a named vocab
     /// </summary>

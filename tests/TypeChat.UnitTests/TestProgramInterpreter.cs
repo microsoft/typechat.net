@@ -35,6 +35,42 @@ public class TestProgramInterpreter : ProgramTest
         Assert.Equal(expectedResult, result);
     }
 
+    [Fact]
+    public async Task TaskWithoutResultCompletesBeforeFollowingSteps()
+    {
+        var api = new Api<IAsyncService>(new EmojiApi());
+        var completed = new List<object?>();
+        api.CallCompleted += (_, _, result) => completed.Add(result);
+        using var program = Json.Parse<Program>("""
+            {"@steps":[
+                {"@func":"DoWork","@args":["first",{}]},
+                {"@func":"Transform","@args":["second"]},
+                {"@func":"Transform","@args":[{"@ref":1}]}
+            ]}
+            """);
+        object result = await program.RunAsync(api);
+        Assert.Collection(completed, value => Assert.Null(value), value => Assert.IsType<string>(value),
+            value => Assert.Equal(result, value));
+    }
+
+    [Fact]
+    public async Task TaskWithoutResultCannotSupplyAnEmbeddedValue()
+    {
+        var api = new Api<IAsyncService>(new EmojiApi());
+        int calls = 0;
+        api.CallCompleted += (_, _, _) => calls++;
+        using var program = Json.Parse<Program>("""
+            {"@steps":[
+                {"@func":"Transform","@args":["first"]},
+                {"@func":"DoWork","@args":["second",{"FirstName":{"@func":"DoWork","@args":["inner",{}]}}]}
+            ]}
+            """);
+        Assert.False(new FunctionCallValidator<IAsyncService>(api).ValidateProgram(program).Success);
+        Assert.False(new ProgramValidator<IAsyncService>(api).ValidateProgram(program).Success);
+        await Assert.ThrowsAsync<ProgramException>(() => program.RunAsync(api));
+        Assert.Equal(0, calls);
+    }
+
     [Theory]
     [MemberData(nameof(GetStringPrograms))]
     public void Test_String(string source, string expectedResult)

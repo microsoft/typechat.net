@@ -172,7 +172,7 @@ public class JsonTranslator<T> : IJsonTranslator
     /// <returns></returns>
     public async Task<object> TranslateToObjectAsync(string request, CancellationToken cancelToken)
     {
-        return await TranslateAsync(request, cancelToken);
+        return await TranslateAsync(request, cancelToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -400,6 +400,7 @@ public class JsonTranslator<T> : IJsonTranslator
         return result;
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "Diagnostic subscribers must not interrupt translation.")]
     protected void NotifyEvent(Action<Prompt> evt, Prompt prompt)
     {
         if (evt is not null)
@@ -412,6 +413,7 @@ public class JsonTranslator<T> : IJsonTranslator
         }
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "Diagnostic subscribers must not interrupt translation.")]
     protected void NotifyEvent(Action<string> evt, string value)
     {
         if (evt is not null)

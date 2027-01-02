@@ -58,6 +58,77 @@ For example, if an invoice constructor binds `Quantity` but `Total` is calculate
 from it, the model is asked for `Quantity`, not `Total`. This does not change
 deserialization or manually supplied schemas.
 
+Nullable inputs include `| null` in the generated type. The `?` on a property
+name means it may be omitted: `[JsonRequired] public int? Count { get; set; }`
+becomes `Count: number | null`, while an ordinary nullable integer becomes
+`Count?: number | null`. In contrast, DataAnnotations `[Required]` excludes
+`null` on input only. On .NET 8, explicit `[DisallowNull]` input and `[NotNull]`
+result annotations also take precedence for nullable value types.
+Constructor-bound inputs use the concrete
+constructor's annotations, including for objects passed to program APIs in
+arrays. Results use the read annotations on method returns and getters and
+include computed members, even for elements of nullable collection structs such
+as `ImmutableArray<Line>?`. A non-null `JsonElement`, `JsonValue`, `JsonNode` or
+`object` result can still serialize as JSON `null`. For example, `object` can
+hold a boxed `JsonElement` representing null. This distinction also applies to
+elements and dictionary values, without making inputs nullable.
+A result member omitted by `WhenWritingDefault` or
+`WhenWritingNull` is optional, not an instruction to write `null`. These
+conditions do not change which inputs are required.
+
+`[JsonExtensionData]` entries appear alongside named properties, not under the
+storage member's name. For example, `{"Title":"item","Extra":42}` stores `42`
+under the key `Extra` even when the extension dictionary is itself named `Extra`.
+The schema uses a string index signature. JSON null tokens are valid in a
+`JsonElement` dictionary or `JsonObject`. For an `object` dictionary, program
+binding requires nullable values to accept a null entry. TypeScript's index
+signature must also cover named properties, so runtime checks still enforce
+the distinction when a named property permits null but extra values do not.
+An optional discriminator on a polymorphic base is kept separate from this
+index signature, so it does not add `undefined` to the extension values.
+
+When a type is used in both directions, the API schema shares one declaration
+if the shapes match. Otherwise it gives each shape its own name. For example,
+`Save(order: OrderInput): Order` lets `Order` expose a calculated `Total`
+without asking the model to supply it. The same distinction applies inside
+collections and nested objects. Discovering a subclass does not make it an
+argument. When appending APIs and standalone schemas to one `TypescriptExporter`,
+earlier names stay valid. For example, if `Order` already names the result,
+`Export(typeof(Order))` or `ExportClass(typeof(Order))` adds `OrderInput` when
+the input differs. Call `Clear()` before starting a new schema with the same exporter.
+
+On .NET 8, generic members use the annotations at each declared use site.
+For example, given `record Box<T>(T Value)`, `Box<string?>` accepts a null
+`Value` and `Box<string>` does not. They have the same CLR type but receive
+distinct schema names. A bare `typeof(Box<string>)` carries no reference
+annotations for the type arguments.
+
+Non-inline vocabularies reserve their names before generated aliases. If a later
+export needs a name already in use, a suffix distinguishes the TypeScript declarations
+without changing the runtime vocabulary name. Both inline and aliased named
+vocabularies keep the entries they were declared with, even when runtime
+membership checks use a mutable vocabulary. Reusing the name with different
+entries raises `SchemaException`. Start a new schema after changing the entries.
+
+Registered polymorphic bases use a TypeScript union with the discriminator
+from each declared `System.Text.Json` contract. For example, a subtype
+registered as the integer `7` under `kind` uses `{ kind: 7; } & NumberedItem`,
+not `{ $type: "NumberedItem"; }`. Emit the discriminator first. A concrete
+base can also accept its own untagged values. If a variant has its own subtypes,
+the outer tag selects that variant's concrete members, not a second discriminator.
+Numeric enum declarations use the actual CLR constants, including gaps,
+negative values and aliases. `EnumsAsLiterals` still uses the member names.
+
+The .NET 8 schema target combines nullable reference annotations on collection
+bases and intermediate interfaces with the supplied type arguments. Interface
+annotations are cached per type definition after a successful read from the
+matching assembly file. A missing or inaccessible backing file raises a read
+error; export can be retried once the file is available. The cache does not
+keep collectible types alive. A dynamic or in-memory assembly without a file
+location retains reflection-visible annotations and those available on its base types.
+Both targets support nullable value types.
+Every line of a `[Comment]` description stays a comment in the generated schema.
+
 ### Chat prompts in 0.3 preview
 
 `JsonTranslator<T>` now sends its schema and JSON output instructions as one **system** message.
@@ -199,6 +270,18 @@ The original `TranslateAsync` methods keep their throwing behavior and still cal
 `GetResponseAsync` hook returning `Task<string>`. Subclasses customizing the new opt-in translation
 path should override `GetResponseWithMetadataAsync` instead.
 
+For both REST APIs, `Retry-After` on HTTP 429, 500, 502, 503 or 504 overrides
+`MaxPauseMs` with whole seconds (ASCII digits) or an HTTP date (IMF-fixdate, RFC 850
+or asctime). Only surrounding spaces and tabs are ignored. Dates need a matching
+weekday and a year of 1900 or later. Two-digit years can be at most 50 years ahead.
+Only recorded leap seconds are accepted.
+
+Zero or a past date means no wait. Each delay is capped independently at
+`MaxPauseMs * MaxRetries` (three seconds by default). Missing or invalid hints
+such as `0.5` or `10abc` use `MaxPauseMs` (one second by default). The .NET 8
+library target reads the raw header. On .NET Standard 2.0 the HTTP stack can
+normalize dates before the library sees them.
+
 The legacy wrapped layout JSON-encodes plain user text and multimodal text parts; opaque custom
 sections remain unchanged. Validation errors in repair prompts are also JSON-encoded. This hardens
 prompt delimiters; it is not a guarantee against prompt injection. Schema-first user requests are
@@ -226,9 +309,111 @@ Program program = await translator.TranslateAsync(requestText);
 program.Run(api);
 ```
 
+Use `await program.RunAsync(api)` to interpret calls to `Task` or `Task<T>`
+methods. The synchronous interpreter rejects such calls before running any steps,
+including when the call is nested. Synchronous methods on the same API still work.
+The expression-tree compiler resolves task results before using them. A plain
+`Task` can be a step but produces no value for `@ref` or a nested argument.
+Only return values are awaited. A JSON literal cannot supply a `Task` or
+`Task<T>` parameter. Automatic export raises `SchemaException` with code
+`UnsupportedType` for task-valued inputs. Supply a hand-authored schema for
+such an API or expose a method taking the underlying value instead.
+
+Typed object arguments distinguish an omitted member from an explicit `null`.
+For example, omitting `Memo` keeps its initializer, while `{"Memo":null}` clears
+a nullable `Memo`. When a nested function call or `@ref` supplies a member or
+collection element, the program preserves public fields and uses the API's
+declared polymorphic result type to write the JSON discriminator, including
+when converting an element of a `JsonElement[]` argument. A reference
+embedded in a JSON object gets its own copy of a JSON node, including in untyped
+callbacks. Object literals keep their source property order even when they mix
+references, calls and scalar values. Passing an already assignable node directly
+preserves its identity.
+
+Program calls require every argument position. The generated signature for
+`Save(Entry?[] entries)` asks for `Entry[]`, not `(Entry | null)[]`: a bare
+`[null]` is invalid, but `[{"Memo":null}]` is valid if `Memo` is nullable.
+The same rule applies to `IEnumerable<T>`, `List<T>` and free-form JSON arguments,
+including nested arrays. It does not apply to results or collections inside object
+members. Assignable results pass directly to base-class and interface parameters,
+including elements in `List<T>` and `ArrayList`. For example, a `List<IItem>` can
+receive objects returned by previous steps without serializing them. This does
+not make an unregistered interface constructible from JSON. Use a supplied schema
+for a reference-only interface, or register concrete variants for automatic export.
+
+Nested calls and `@ref` results support implicit numeric widening, such as an
+`int` result passed to a `double` parameter. They do not narrow numbers or
+coerce strings to numbers. A `JsonNode` result can bind to a compatible JSON
+contract, such as a `JsonObject` passed to a typed object parameter.
+`JsonValue` inputs accept scalar literals. A `JsonValue` returned by a method
+can also wrap an object or array. The program checks its actual JSON shape
+at execution before passing it to a typed consumer.
+When a call returns `null`, the receiving parameter or collection element must
+allow null. For example, a returned `JsonArray` containing `[null, 1]` can bind
+to `int?[]` but not `int[]`. Writing `[null, 1]` directly as a program argument
+is still invalid for either type. When a `JsonArray` or `JsonObject` already
+implements the requested collection or dictionary interface, the program checks
+element or value nullability without copying the node. It also checks the contents
+of built-in collections such as `List<T>` and `Dictionary<TKey, TValue>` in place.
+It does not enumerate application-defined collections to validate an assigned result.
+
+The program binds literals to their declared types using `System.Text.Json`
+when conversion is needed, including non-null values for nullable parameters
+and arrays of GUIDs and timestamps. An integer parameter rejects fractional and
+out-of-range literals instead of rounding or truncating them. Numeric literals in
+`object` arguments and untyped arrays retain their JSON tokens rather than being
+rounded to `double`. Program byte arrays
+use numbers from 0 to 255, including inside lists and objects. Existing base64
+inputs are also accepted.
+
+Before calling the API, the compiler and interpreter check every `@ref` against
+earlier steps, including references nested in objects and arrays. They also check
+scalar and nested literal shapes, required JSON members, built-in dictionary key
+formats, dictionary values, nullability and built-in number handling.
+Known incompatible JSON shapes in object members and dictionary values fail
+before execution. An object literal needs a constructible contract, a registered
+concrete variant, a converter, or a member configured to populate an existing instance.
+The same construction check applies to list and dictionary literals. Collections
+containing calls or references use the program binder's factories instead.
+`JsonUnmappedMemberHandling.Disallow` rejects unknown names before any step runs;
+the selected discriminator and captured extension entries are not unknown names.
+When a result needs JSON conversion, the program checks the evaluated JSON
+against the receiving input contract before calling that method. This includes
+results embedded in objects and collections. Keys such as `@func` and `@ref`
+in returned JSON are data, not new program instructions. A producer can run
+before its invalid result is rejected; the receiving method does not run.
+Application converters read values only at execution. The program checks JSON
+input, not every member of the object graph returned by a custom converter.
+Non-nullable and `[Required]` input members reject explicit JSON null. An `object`, `JsonElement`
+or `JsonNode` argument literal can contain `{"items":[null]}` but not `[[null]]`.
+`JsonObject` and `JsonArray` retain their object and array shapes.
+When binding a serialized result, the program ignores output-only members such
+as computed getters, even if they return `null`. They are not writable inputs.
+A getter-only collection configured with
+`JsonObjectCreationHandling.Populate` can accept nullable elements without
+allowing the collection to be replaced with `null`. Standalone null arguments
+and null literals in untyped interpreter callbacks remain unsupported.
+
 The experimental [`CSharpProgramCompiler`](./src/typechat.program/CSharp/CSharpProgramCompiler.cs)
-backend is separate from the default expression-tree compiler. It encodes JSON string
-values and object keys as C# string literals, preserving quotes, backslashes, and control
+backend is synchronous only, unlike the default expression-tree compiler. It uses
+qualified C# names for nested and constructed generic argument types. It preserves
+the order of array ranks when passing CLR results between calls: `int[,][]` and
+`int[][,]` are distinct types. If compiling the generated source yourself,
+reference `Microsoft.TypeChat.Program` for the
+shared, read-only `Api.ArgumentOptions` and `Api.BindArgument`. The built-in
+compiler includes references for signature types, base classes, interfaces and
+generic constraints.
+
+Argument binding follows the selected schema target. With the .NET 8 schema
+asset, `Api.BindArgument` uses the receiving parameter's annotations to distinguish
+`Dictionary<string, string?>` from `Dictionary<string, string>`. The .NET Standard
+2.0 schema asset recognizes nullable value types but treats both maps as requiring
+non-null strings. The type-only `Api.BindResult` and `Api.BindCollection` helpers
+do not receive the parameter's annotations.
+
+`Api.ArgumentOptions` does not change the application's JSON defaults. The C#
+backend encodes JSON string values and object keys as C# string literals,
+preserving quotes, backslashes, and control
 characters as data. Generated assemblies run in-process with the host's permissions;
 validation and compilation are not a sandbox or authorization to execute a plan.
 
@@ -390,6 +575,21 @@ config = OpenAIConfig.FromEnvironment();
 var model = new LanguageModel(config);
 ```
 
+`FromEnvironment()` ignores empty or whitespace-only settings without trimming other values.
+.NET checks `AZURE_OPENAI_API_KEY` first, even if both keys are set. Azure requires
+`AZURE_OPENAI_ENDPOINT`. Otherwise, set `OPENAI_API_KEY`;
+`OPENAI_ENDPOINT` defaults to `https://api.openai.com/v1/chat/completions`.
+An explicit endpoint still takes precedence. Set `OPENAI_MODEL` or pass a
+`ModelInfo` directly to `new LanguageModel(config, modelInfo)`. The explicit
+model takes precedence. If neither supplies a name, construction fails before
+any request is sent.
+
+For keyless Azure authentication, set `Azure = true` and supply an `IApiTokenProvider`
+in `OpenAIConfig.ApiTokenProvider`. No placeholder API key is needed. The REST adapter
+requests a bearer token for each HTTP attempt and does not add an `api-key` header.
+The provider owns token caching and renewal. The `identity` shortcut belongs to the
+examples; `FromEnvironment()` itself does not create an identity provider.
+
 ### Responses API
 
 `LanguageModel` infers the Responses API from an endpoint whose path ends in `/responses`.
@@ -401,6 +601,22 @@ For Azure, prefer a v1 endpoint such as
 deployment name. Switching between the v1 APIs preserves the v1 path. For older resource-scoped
 Azure endpoints, enabling Responses also requires an `ApiVersion` that supports Responses,
 such as `2025-04-01-preview`; the legacy default API version is not suitable.
+
+The REST adapter throws `JsonException` before validation or repair if the first Chat
+Completions message is missing, has missing or non-string `content` (including `null`),
+or has a non-null `role` that is not a string. A malformed role does not discard
+available message text. A Responses reply is rejected if it has no text, contains a
+malformed output item or message part, reports an error,
+has non-null `incomplete_details`, or reports a status other than `completed` on the response
+or an output item. Missing or null status is allowed. Each output item needs a nonblank
+string `type`. A message must contain only `output_text` parts with string `text`.
+A refusal, blocked part, or other unsupported part rejects the whole reply even
+alongside valid text. Separate reasoning items are still allowed.
+For rejected JSON envelopes, `error.Data[CompletionInfo.ExceptionDataKey]` holds the raw
+reply and available metadata. `error.Data[FailureInfo.ExceptionDataKey]` holds any partial text,
+not a validated value, even if the remaining fragments form valid JSON.
+Do not log this data automatically. A completed message containing invalid application JSON
+still uses the normal repair budget.
 
 ### Temperature
 

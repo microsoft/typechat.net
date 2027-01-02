@@ -5,6 +5,7 @@ namespace Microsoft.TypeChat;
 /// <summary>
 /// Unvalidated output associated with a failure. Retains bounded context, not an attempt history.
 /// </summary>
+[Serializable] // Required by Exception.Data on .NET Framework.
 public class FailureInfo
 {
     /// <summary>
@@ -12,6 +13,7 @@ public class FailureInfo
     /// </summary>
     public const string ExceptionDataKey = "Microsoft.TypeChat.FailureInfo";
 
+    [NonSerialized]
     private object? _value;
 
     /// <summary>
@@ -31,6 +33,7 @@ public class FailureInfo
     /// <summary>
     /// Distinguishes unavailable data from an explicitly supplied value, including null.
     /// </summary>
+    [field: NonSerialized]
     public bool HasValue { get; private set; }
 
     /// <summary>

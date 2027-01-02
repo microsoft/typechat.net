@@ -6,6 +6,116 @@ namespace Microsoft.TypeChat.Tests;
 
 public class TestProgramCSharp : ProgramTest
 {
+    public record Item(string Text);
+
+    public class Container<T>
+    {
+        public record Entry<U>(T Key, U Value);
+    }
+
+    public interface INestedApi
+    {
+        string Save(Item[] items, Container<int>.Entry<Name>[] entries);
+    }
+
+    private sealed class NestedApi : INestedApi
+    {
+        public string Save(Item[] items, Container<int>.Entry<Name>[] entries) =>
+            $"{items[0].Text} {entries[0].Key}: {entries[0].Value.FirstName}";
+    }
+
+    [Fact]
+    public void LateRegistrationCannotEmitAnUnawaitedCall()
+    {
+        var methods = new ApiTypeInfo();
+        var transpiler = new CSharpProgramTranspiler(typeof(IAsyncService), methods);
+        methods.Add(typeof(IAsyncService).GetMethod(nameof(IAsyncService.Transform)));
+        using var program = Json.Parse<Program>("""
+            {"@steps":[{"@func":"Transform","@args":["first"]},{"@func":"Transform","@args":[{"@ref":0}]}]}
+            """);
+        Assert.Throws<NotSupportedException>(() => transpiler.Compile(program));
+    }
+
+    public interface IDynamicApi
+    {
+        dynamic Value();
+        object Echo(object value);
+    }
+
+    private sealed class DynamicApi : IDynamicApi
+    {
+        public dynamic Value() => 42;
+        public object Echo(object value) => value;
+    }
+
+    [Fact]
+    public void DynamicResultsDoNotRequireRuntimeOverloadResolution()
+    {
+        using var program = Json.Parse<Program>("""
+            {"@steps":[{"@func":"Value"},{"@func":"Echo","@args":[{"@ref":0}]}]}
+            """);
+        var compiled = CSharpProgramCompiler.Compile(program, typeof(IDynamicApi));
+        Assert.True(compiled.Success, compiled.Message);
+        Assert.Equal(42, (int)compiled.Value.Run(new DynamicApi()));
+    }
+
+    [Fact]
+    public void CompileNestedAndConstructedElementTypes()
+    {
+        using var program = Json.Parse<Program>("""
+            {"@steps":[{"@func":"Save","@args":[
+                [{"Text":"Item"}], [{"Key":7,"Value":{"FirstName":"Ada"}}]
+            ]}]}
+            """);
+        var compiled = CSharpProgramCompiler.Compile(program, typeof(INestedApi));
+        Assert.True(compiled.Success, compiled.Message);
+        Assert.Equal("Item 7: Ada", (string)compiled.Value.Run(new NestedApi()));
+    }
+
+    public sealed class MixedRankApi
+    {
+        public int[,][] MatrixOfRows() => new int[1, 1][] { { [7, 11] } };
+        public int[][,] RowOfMatrices() => [new int[,] { { 13, 17 } }];
+        public int Sum(int[,][] matrix, int[][,] row) => matrix[0, 0][1] + row[0][0, 1];
+    }
+
+    [Fact]
+    public void MixedArrayRanksRetainTheirOrderInGeneratedCalls()
+    {
+        using var program = Json.Parse<Program>("""
+            {"@steps":[
+                {"@func":"MatrixOfRows"},
+                {"@func":"Sum","@args":[{"@ref":0},{"@func":"RowOfMatrices"}]}
+            ]}
+            """);
+        var compiled = CSharpProgramCompiler.Compile(program, typeof(MixedRankApi));
+        Assert.True(compiled.Success, compiled.Message);
+        Assert.Equal(28, (int)compiled.Value.Run(new MixedRankApi()));
+    }
+
+    // The constraint is in TypeChat.TestLib, not the assembly declaring this API.
+    public sealed class Customer : Person { }
+    public sealed class Envelope<T> where T : Person
+    {
+        public T Value { get; set; }
+    }
+
+    public sealed class ConstrainedApi
+    {
+        public int Age(Envelope<Customer> customer) => customer.Value.Age;
+    }
+
+    [Fact]
+    public void ConstructedSignatureReferencesItsExternalConstraint()
+    {
+        using var program = Json.Parse<Program>("""
+            {"@steps":[{"@func":"Age","@args":[{"Value":{"Age":32}}]}]}
+            """);
+        var compiled = CSharpProgramCompiler.Compile(program, typeof(ConstrainedApi));
+        Assert.True(compiled.Success, compiled.Message);
+        Assert.Equal(32, (int)compiled.Value.Run(new ConstrainedApi()));
+    }
+
     [Theory]
     [MemberData(nameof(GetMathPrograms))]
     public void TestMath(string source, double expectedResult)

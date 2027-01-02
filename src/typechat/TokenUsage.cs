@@ -7,6 +7,7 @@ namespace Microsoft.TypeChat;
 /// from the underlying API response so callers don't have to special-case the differences between
 /// the Chat Completions API (prompt/completion tokens) and the Responses API (input/output tokens).
 /// </summary>
+[Serializable]
 public class TokenUsage
 {
     /// <summary>

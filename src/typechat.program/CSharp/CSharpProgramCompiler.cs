@@ -168,7 +168,14 @@ public class CSharpProgramCompiler
         CSharpProgramCompiler compiler = new CSharpProgramCompiler();
         AssemblyReferences refs = new AssemblyReferences();
         refs.AddStandard();
-        refs.Add(apiType);
+        refs.AddSignatureType(apiType);
+        foreach (var method in transpiler.UsedMethods)
+        {
+            foreach (var parameter in method.Params.Append(method.ReturnType))
+            {
+                refs.AddSignatureType(parameter.ParameterType);
+            }
+        }
         compiler.AddReferences(refs);
 
         Result<byte[]> result = compiler.Compile(code);

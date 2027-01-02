@@ -1,5 +1,8 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Collections.Immutable;
+using System.Text.Json.Nodes;
+
 namespace Microsoft.TypeChat.Schema;
 
 public static class TypeEx
@@ -57,6 +60,10 @@ public static class TypeEx
         return false;
     }
 
+    internal static bool IsJsonStringScalar(this Type type) =>
+        type.IsString() || type.IsDateTime() || type == typeof(Guid) || type == typeof(char) ||
+        type == typeof(Uri) || type == typeof(Version);
+
     public static bool IsNumber(this Type type)
     {
         switch (Type.GetTypeCode(type))
@@ -83,6 +90,11 @@ public static class TypeEx
     {
         return type == typeof(object);
     }
+
+    internal static bool IsJsonDom(this Type type) =>
+        type == typeof(JsonElement) || typeof(JsonNode).IsAssignableFrom(type);
+
+    internal static bool IsFreeFormJson(this Type type) => type.IsObject() || type.IsJsonDom();
 
     internal static bool IsValueType(this Type type)
     {
@@ -117,17 +129,16 @@ public static class TypeEx
         return false;
     }
 
-    internal static bool IsRequired(this MemberInfo property)
+    internal static bool IsRequired(this MemberInfo property, bool result = false)
     {
 #if NET7_0_OR_GREATER
-        var json_attrib = property.GetCustomAttribute(typeof(JsonRequiredAttribute));
-        if (json_attrib is not null)
+        if (property.IsDefined(typeof(JsonRequiredAttribute)) ||
+            (property is PropertyInfo or FieldInfo && property.IsDefined(typeof(RequiredMemberAttribute))))
         {
             return true;
         }
 #endif
-        var attrib = property.GetCustomAttribute(typeof(RequiredAttribute));
-        return attrib is not null;
+        return !result && property.IsDefined(typeof(RequiredAttribute));
     }
 
     internal static bool IsNullableValueType(this Type type)
@@ -228,8 +239,7 @@ public static class TypeEx
         keyType = typeof(string);
         valueType = typeof(object);
 
-        Type? dictionaryType = FindGenericInterface(type, typeof(IDictionary<,>)) ??
-                               FindGenericInterface(type, typeof(IReadOnlyDictionary<,>));
+        Type? dictionaryType = DictionaryInterface(type);
         if (dictionaryType is not null)
         {
             Type[] args = dictionaryType.GetGenericArguments();
@@ -263,12 +273,30 @@ public static class TypeEx
         return null;
     }
 
-    private static bool IsDictionaryShaped(this Type type)
+    private static Type? DictionaryInterface(Type type) =>
+        FindGenericInterface(type, typeof(IDictionary<,>)) ?? FindGenericInterface(type, typeof(IReadOnlyDictionary<,>));
+
+    internal static Type? CollectionInterface(this Type type) =>
+        DictionaryInterface(type) ?? FindGenericInterface(type, typeof(IEnumerable<>));
+
+    internal static bool IsImmutableCollection(this Type type)
     {
-        return FindGenericInterface(type, typeof(IDictionary<,>)) is not null ||
-               FindGenericInterface(type, typeof(IReadOnlyDictionary<,>)) is not null ||
-               typeof(IDictionary).IsAssignableFrom(type);
+        if (!type.IsGenericType || type.Assembly != typeof(ImmutableArray<>).Assembly)
+        {
+            return false;
+        }
+        var definition = type.GetGenericTypeDefinition();
+        return definition == typeof(ImmutableArray<>) || definition == typeof(ImmutableList<>) ||
+            definition == typeof(ImmutableQueue<>) || definition == typeof(ImmutableStack<>) ||
+            definition == typeof(ImmutableHashSet<>) || definition == typeof(ImmutableSortedSet<>) ||
+            definition == typeof(ImmutableDictionary<,>) || definition == typeof(ImmutableSortedDictionary<,>) ||
+            definition == typeof(IImmutableList<>) || definition == typeof(IImmutableSet<>) ||
+            definition == typeof(IImmutableQueue<>) || definition == typeof(IImmutableStack<>) ||
+            definition == typeof(IImmutableDictionary<,>);
     }
+
+    private static bool IsDictionaryShaped(this Type type) =>
+        DictionaryInterface(type) is not null || typeof(IDictionary).IsAssignableFrom(type);
 
     internal static IEnumerable<Type> Subclasses(this Type type)
     {
@@ -329,6 +357,10 @@ public static class TypeEx
 
     internal static string GenerateInterfaceName(this Type type)
     {
+        if (type.IsArray)
+        {
+            return type.GetElementType().GenerateInterfaceName() + "Array";
+        }
         if (!type.IsGenericType)
         {
             return type.Name;
@@ -348,7 +380,7 @@ public static class TypeEx
 
     internal static StringBuilder CombineArgNames(this Type[] args, StringBuilder sb, string sep)
     {
-        var paramNames = from arg in args select arg.Name;
+        var paramNames = from arg in args select arg.GenerateInterfaceName();
         sb.AppendMultiple(sep, paramNames);
         return sb;
     }

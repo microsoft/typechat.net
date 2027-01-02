@@ -53,6 +53,7 @@ public class JsonSerializerTypeValidator
     /// <param name="schema">validation schema</param>
     /// <param name="json">json to validate</param>
     /// <returns>If success, a result containing a deserialized object. Else an diagnostic message</returns>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "The validator reports custom converter failures as failed results.")]
     public Result<object?> Validate(TypeSchema schema, string json)
     {
         try
