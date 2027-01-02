@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Collections.Immutable;
 using System.ComponentModel.DataAnnotations;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
@@ -409,11 +410,11 @@ public class TestSchema : TypeChatTest
     public void FreeFormArgumentArraysSwitchToOrdinaryJsonOnlyInsideObjects()
     {
         string schema = TypescriptExporter.GenerateAPI(typeof(IEntryProgram)).Schema.Text;
-        Assert.Contains("Untyped(value: JsonArgument): JsonElement;", schema);
+        Assert.Contains("Untyped(value: JsonArgument): JsonElement | null;", schema);
         Assert.Contains("Element(value: JsonArgument): JsonElement | null;", schema);
         Assert.Contains("Elements(values: JsonArgument[]): (JsonElement | null)[];", schema);
-        Assert.Contains("Sequence(values: JsonArgument[]): JsonElement[];", schema);
-        Assert.Contains("Document(value: JsonArgument): JsonElement;", schema);
+        Assert.Contains("Sequence(values: JsonArgument[]): (JsonElement | null)[];", schema);
+        Assert.Contains("Document(value: JsonArgument): JsonElement | null;", schema);
         Assert.Contains("Rows(values: JsonArgument[]): (JsonElement | null)[];", schema);
         Assert.Contains("Properties: Record<string, JsonElement | null>;", schema);
         Assert.Contains("type JsonArgument = string | number | boolean | { [key: string]: JsonElement | null } | JsonArgument[];", schema);
@@ -430,10 +431,16 @@ public class TestSchema : TypeChatTest
         Assert.DoesNotContain("Extra:", schema);
         Assert.Matches(@"interface ExtensionEntry\s*\{[^}]*\[key: string\]: JsonElement \| null;", schema);
         Assert.Matches(@"interface NullableExtensions\s*\{[^}]*\[key: string\]: JsonElement \| null;", schema);
-        Assert.Matches(@"interface StrictExtensions\s*\{[^}]*\[key: string\]: JsonElement;", schema);
+        Assert.Matches(@"interface StrictExtensionsInput\s*\{[^}]*\[key: string\]: JsonElement;", schema);
+        Assert.Matches(@"interface StrictExtensions\s*\{[^}]*\[key: string\]: JsonElement \| null;", schema);
     }
 
-    public record WrappedValue(JsonValue[] Values);
+    public record WrappedValue(JsonValue[] Values)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public JsonNode? Optional { get; init; }
+        public object Boxed { get; init; }
+    }
 
     public interface IWrappedValueApi
     {
@@ -443,13 +450,22 @@ public class TestSchema : TypeChatTest
     [Fact]
     public void JsonValueOutputsCanCarryMoreThanScalarInputs()
     {
+        using var document = JsonDocument.Parse("null");
+        var token = JsonValue.Create(document);
+        Assert.NotNull(token);
+        var value = new WrappedValue([token]) { Optional = token, Boxed = document.RootElement };
+        var json = JsonSerializer.SerializeToElement(value);
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("Values")[0].ValueKind);
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("Optional").ValueKind);
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("Boxed").ValueKind);
+
         string schema = TypescriptExporter.GenerateAPI(typeof(IEntryProgram)).Schema.Text;
-        Assert.Contains("Scalar(value: (string | number | boolean)): JsonElement;", schema);
-        Assert.Contains("WrappedEntry(): JsonElement;", schema);
+        Assert.Contains("Scalar(value: (string | number | boolean)): JsonElement | null;", schema);
+        Assert.Contains("WrappedEntry(): JsonElement | null;", schema);
         schema = TypescriptExporter.GenerateAPI(typeof(IWrappedValueApi)).Schema.Text;
         Assert.Contains("Echo(value: WrappedValueInput): WrappedValue;", schema);
-        Assert.Contains("Values: (string | number | boolean)[];", schema);
-        Assert.Contains("Values: JsonElement[];", schema);
+        Assert.Matches(@"interface WrappedValueInput\s*\{[^}]*Values: \(string \| number \| boolean\)\[\];[^}]*Boxed: JsonElement;", schema);
+        Assert.Matches(@"interface WrappedValue\s*\{[^}]*Values: \(JsonElement \| null\)\[\];[^}]*Optional\?: JsonElement \| null;[^}]*Boxed: JsonElement \| null;", schema);
     }
 
     [Fact]
@@ -570,6 +586,28 @@ public class TestSchema : TypeChatTest
     public record Line(int Quantity)
     {
         public int Total => Quantity * 2;
+    }
+
+    public record Batches(Dictionary<string, ArraySegment<Line>?> Groups);
+
+    public interface IBatchApi
+    {
+        ImmutableArray<Line>? Save(ImmutableArray<Line>? items);
+        Batches Echo(Batches batches);
+    }
+
+    [Fact]
+    public void NullableCollectionStructsPreserveTheElementProjection()
+    {
+        ImmutableArray<Line>? items = ImmutableArray.Create(new Line(3));
+        Assert.Equal(6, JsonSerializer.SerializeToElement(items)[0].GetProperty("Total").GetInt32());
+        string schema = TypescriptExporter.GenerateAPI(typeof(IBatchApi)).Schema.Text;
+        Assert.Contains("Save(items: LineInput[]): Line[] | null;", schema);
+        Assert.Contains("Echo(batches: BatchesInput): Batches;", schema);
+        Assert.Contains("Groups: Record<string, LineInput[] | null>;", schema);
+        Assert.Contains("Groups: Record<string, Line[] | null>;", schema);
+        Assert.DoesNotMatch(@"interface LineInput\s*\{[^}]*Total:", schema);
+        Assert.Matches(@"interface Line\s*\{[^}]*Total: number;", schema);
     }
 
     public class Cart

@@ -67,8 +67,12 @@ result annotations also take precedence for nullable value types.
 Constructor-bound inputs use the concrete
 constructor's annotations, including for objects passed to program APIs in
 arrays. Results use the read annotations on method returns and getters and
-include computed members. A `JsonElement` result can represent JSON `null` even
-when the CLR type is not nullable. A result member omitted by `WhenWritingDefault` or
+include computed members, even for elements of nullable collection structs such
+as `ImmutableArray<Line>?`. A non-null `JsonElement`, `JsonValue`, `JsonNode` or
+`object` result can still serialize as JSON `null`. For example, `object` can
+hold a boxed `JsonElement` representing null. This distinction also applies to
+elements and dictionary values, without making inputs nullable.
+A result member omitted by `WhenWritingDefault` or
 `WhenWritingNull` is optional, not an instruction to write `null`. These
 conditions do not change which inputs are required.
 

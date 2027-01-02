@@ -665,8 +665,17 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 return false;
             }
-            if (!input || property.IsExtensionData || property.AttributeProvider is not MemberInfo member)
+            if (!input || property.AttributeProvider is not MemberInfo member)
             {
+                continue;
+            }
+            if (property.IsExtensionData)
+            {
+                // Even a non-nullable object dictionary can return a boxed JSON null.
+                if (!_types.Member(member, property.PropertyType, property).AllowsExtensionNull)
+                {
+                    return false;
+                }
                 continue;
             }
             var (argument, inputOptional, inputNullable) = MemberShape(member, property.PropertyType, property, result: false);
@@ -788,7 +797,7 @@ public class TypescriptExporter : TypeExporter<Type>
         if (extension?.AttributeProvider is MemberInfo storage)
         {
             indexTypes = [JsonDataType(typeof(JsonElement), argument: false)];
-            allowExtensionNull = _types.Member(storage, extension.PropertyType, extension, result).AllowsExtensionNull;
+            allowExtensionNull = result || _types.Member(storage, extension.PropertyType, extension).AllowsExtensionNull;
             if (allowExtensionNull)
             {
                 indexTypes.Add("null");
@@ -870,7 +879,7 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 case JsonIgnoreCondition.WhenWritingDefault:
                 case JsonIgnoreCondition.WhenWritingNull:
-                    return (variable, true, variable.Type == typeof(JsonElement));
+                    return (variable, true, variable.CanWriteNullToken);
                 case JsonIgnoreCondition.Never:
                     return (variable, false, nullable);
                 default:
@@ -1230,11 +1239,21 @@ public class TypescriptExporter : TypeExporter<Type>
         {
             type = type.GetGenericType() ?? typeof(void);
         }
-        while (!type.IsFreeFormJson() && (type.IsDictionary(out _, out var element) || type.IsArrayLike(out element)))
+        while (true)
         {
+            // Nullable collection structs can occur at any depth, including as map values.
+            Type collection = type.GetNullableValueType() ?? type;
+            if (collection.IsFreeFormJson() ||
+                !(collection.IsDictionary(out _, out var element) || collection.IsArrayLike(out element)))
+            {
+                return type;
+            }
+            if (element == type)
+            {
+                throw new SchemaException($"Cannot unwrap a self-referential collection of type {type}.");
+            }
             type = element;
         }
-        return type;
     }
 
     protected override bool ShouldExport(Type type, out Type typeToExport)

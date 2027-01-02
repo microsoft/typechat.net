@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 #if NET6_0_OR_GREATER
 using System.Reflection.Metadata;
@@ -53,8 +54,12 @@ internal readonly struct TypeUse
 
     public bool AllowsNull(MemberInfo member) => IsNullable && !member.IsDefined(typeof(RequiredAttribute));
 
-    // A non-nullable JsonElement can itself serialize as the JSON null token.
-    public bool AllowsJsonNull(bool result) => IsNullable || (result && Type == typeof(JsonElement));
+    // A boxed JsonElement or a JsonValue wrapping a null document is non-null
+    // in the CLR but still writes the JSON null token.
+    public bool CanWriteNullToken => Type == typeof(JsonElement) || Type == typeof(JsonValue) ||
+        Type == typeof(JsonNode) || Type == typeof(object);
+
+    public bool AllowsJsonNull(bool result) => IsNullable || (result && CanWriteNullToken);
 
     // Extension data in JsonObject and JsonElement bags can hold a JSON null
     // token. An object dictionary stores a CLR null and needs a nullable value.
