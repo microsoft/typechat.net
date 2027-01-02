@@ -397,6 +397,7 @@ public class TestNullableProgram
     public sealed class ContractApi
     {
         public int Start() => 1;
+        public bool Pending(Task<string> value) => value.IsCompleted;
         public int Values(SizedList items) => items.Count;
         public int Segment(ArraySegment<int> items) => items.Count;
         public int Map(SizedMap items) => items.Count;
@@ -408,6 +409,7 @@ public class TestNullableProgram
     }
 
     [Theory]
+    [InlineData("Pending", "\"text\"")]
     [InlineData("Values", "[1]")]
     [InlineData("Values", """[{"@ref":0}]""")]
     [InlineData("Segment", "[1]")]
@@ -931,6 +933,18 @@ public class TestNullableProgram
         Assert.Equal(4, CodeConverter.Reads);
         Assert.Equal(4, KeyConverter.Reads);
     }
+
+    [Fact]
+    public Task JsonObjectPropertiesKeepSourceOrderAcrossCallsAndLiterals() =>
+        CheckExecution<JsonObject>("""
+            {"@steps":[{"@func":"Set","@args":[3]},{"@func":"Inspect","@args":[{
+                "first":{"@ref":0},"second":9007199254740993,
+                "nested":{"inside":{"@func":"Set","@args":[2]},"last":null},
+                "flag":true,"items":[],"end":"done"
+            }]}]}
+            """, obj => Assert.Equal(
+                """{"first":3,"second":9007199254740993,"nested":{"inside":2,"last":null},"flag":true,"items":[],"end":"done"}""",
+                obj.ToJsonString()));
 
     [Fact]
     public Task JsonBindingKeepsIntegerTokensBeyondDoublePrecision() =>

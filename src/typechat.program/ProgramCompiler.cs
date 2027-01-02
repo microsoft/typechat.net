@@ -216,32 +216,11 @@ public class ProgramCompiler
         return GetVariable(ResultVarName(refExpr.Ref));
     }
 
-    private BlockExpression Compile(ObjectExpr expr)
-    {
-        var block = BeginBlock();
-        var jsonObjExpr = LinqExpression.Variable(typeof(JsonObject));
-        {
-            JsonObject jsonObj = new JsonObject();
-            // Array and object properties are attached at run time, so each invocation
-            // needs its own copy of the literal properties.
-            var clone = LinqExpression.Call(LinqExpression.Constant(jsonObj), nameof(JsonNode.DeepClone), Type.EmptyTypes);
-            block.Add(LinqExpression.Assign(jsonObjExpr, LinqExpression.Convert(clone, typeof(JsonObject))));
-
-            foreach (var property in expr.Value)
-            {
-                if (property.Value is ValueExpr value)
-                {
-                    jsonObj.Add(property.Key, value.ToJsonNode());
-                }
-                else
-                {
-                    block.Add(AddJsonProperty(jsonObjExpr, property.Key, CompileJsonNode(property.Value)));
-                }
-            }
-            block.Add(jsonObjExpr);
-        }
-        return LinqExpression.Block(new[] { jsonObjExpr }, block);
-    }
+    private ListInitExpression Compile(ObjectExpr expr) =>
+        LinqExpression.ListInit(
+            LinqExpression.New(CompilerApi.JsonObjectConstructor, LinqExpression.Default(typeof(JsonNodeOptions?))),
+            expr.Value.Select(property => LinqExpression.ElementInit(CompilerApi.AddNodeMethod,
+                LinqExpression.Constant(property.Key), CompileJsonNode(property.Value))));
 
     private ParameterExpression AddVariable(Type type, string name)
     {
@@ -260,16 +239,6 @@ public class ProgramCompiler
         }
         ProgramException.ThrowVariableNotFound(name);
         return null;
-    }
-
-    private MethodCallExpression AddJsonProperty(ParameterExpression jsonObj, string name, LinqExpression value)
-    {
-        return LinqExpression.Call(
-            CompilerApi.AddNodeMethod.Method,
-            jsonObj,
-            LinqExpression.Constant(name),
-            value
-        );
     }
 
     private LinqExpression CompileJsonNode(Expression expression)
@@ -342,14 +311,14 @@ public class ProgramCompiler
         static CompilerApi()
         {
             var typeInfo = new ApiTypeInfo(typeof(CompilerApi).GetMethods(BindingFlags.Public | BindingFlags.Static));
-            AddNodeMethod = typeInfo["AddNode"];
             SerializeMethod = typeInfo["Serialize"];
             WaitForResultMethod = typeInfo["WaitForResult"];
             WaitForMethod = typeInfo["WaitFor"];
         }
 
         public static readonly ConstructorInfo JsonArrayConstructor = typeof(JsonArray).GetConstructor([typeof(JsonNode[])]);
-        public static readonly ApiMethod AddNodeMethod;
+        public static readonly ConstructorInfo JsonObjectConstructor = typeof(JsonObject).GetConstructor([typeof(JsonNodeOptions?)]);
+        public static readonly MethodInfo AddNodeMethod = typeof(JsonObject).GetMethod(nameof(JsonObject.Add), [typeof(string), typeof(JsonNode)]);
         public static readonly ApiMethod SerializeMethod;
         public static readonly ApiMethod WaitForResultMethod;
         public static readonly ApiMethod WaitForMethod;
@@ -362,12 +331,6 @@ public class ProgramCompiler
         public static JsonNode? Serialize(object? obj, Type type)
         {
             return JsonNodeEx.ToJsonNode(obj, type);
-        }
-
-        public static JsonObject AddNode(JsonObject obj, string name, JsonNode node)
-        {
-            obj.Add(name, node);
-            return obj;
         }
 
         public static void WaitFor(Task task)

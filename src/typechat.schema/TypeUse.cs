@@ -37,7 +37,7 @@ internal sealed class TypeUseContext
     {
 #if NET6_0_OR_GREATER
         var info = _context.Create(parameter);
-        if (info.Type.IsTask() && info.GenericTypeArguments.Length == 1)
+        if (parameter.Position == -1 && info.Type.IsTask() && info.GenericTypeArguments.Length == 1)
         {
             info = info.GenericTypeArguments[0];
         }
@@ -263,22 +263,26 @@ internal readonly struct TypeUse
         }
         int index = 0;
         var bound = new TypeUse(info.Type, shape, owner._arguments, flags, ref index);
-        if (shape.IsGenericParameter)
+        // A constructor parameter supplies its own contract. Otherwise flow
+        // attributes can be on the property or its getter/setter parameter.
+        var attributes = parameter?.CustomAttributes ?? member.CustomAttributes;
+        if (parameter is null && member is PropertyInfo propertyInfo)
         {
-            var annotation = parameter;
-            if (annotation is null && member is PropertyInfo property)
+            var accessor = read ? propertyInfo.GetMethod?.ReturnParameter : propertyInfo.SetMethod?.GetParameters().Last();
+            if (accessor is not null)
             {
-                annotation = read ? property.GetMethod?.ReturnParameter : property.SetMethod?.GetParameters().Last();
-            }
-            var attributes = annotation?.CustomAttributes ?? member.CustomAttributes;
-            if (!attributes.Any(a => read
-                ? a.AttributeType == typeof(NotNullAttribute) || a.AttributeType == typeof(MaybeNullAttribute)
-                : a.AttributeType == typeof(DisallowNullAttribute) || a.AttributeType == typeof(AllowNullAttribute)))
-            {
-                return bound;
+                attributes = attributes.Concat(accessor.CustomAttributes);
             }
         }
-        return new TypeUse(bound, reflected.IsNullable);
+        if (attributes.Any(a => a.AttributeType == (read ? typeof(NotNullAttribute) : typeof(DisallowNullAttribute))))
+        {
+            return new TypeUse(bound, false);
+        }
+        if (attributes.Any(a => a.AttributeType == (read ? typeof(MaybeNullAttribute) : typeof(AllowNullAttribute))))
+        {
+            return new TypeUse(bound, !info.Type.IsValueType || info.Type.IsNullableValueType());
+        }
+        return shape.IsGenericParameter ? bound : new TypeUse(bound, reflected.IsNullable);
     }
 
     private static byte[] NullableFlags(IEnumerable<CustomAttributeData> attributes)
@@ -310,7 +314,7 @@ internal readonly struct TypeUse
         // InterfaceImpl metadata row. Retain reflected argument bindings without a file.
         var module = definition.Module;
         if (definition.Assembly == typeof(object).Assembly || definition.Assembly.IsDynamic ||
-            string.IsNullOrEmpty(definition.Assembly.Location) || !File.Exists(module.FullyQualifiedName))
+            string.IsNullOrEmpty(definition.Assembly.Location))
         {
             return [];
         }

@@ -548,7 +548,7 @@ public class TypescriptExporter : TypeExporter<Type>
                 continue;
             }
             var (declared, result, container) = pending.Dequeue();
-            TypeUse use = Unwrap(declared);
+            TypeUse use = Unwrap(declared, result);
             Type type = use.Type;
             if (type.IsFreeFormJson())
             {
@@ -1198,7 +1198,7 @@ public class TypescriptExporter : TypeExporter<Type>
         Type type = use.Type;
         if (type.IsTask())
         {
-            return NullableDataType(new TypeUse(type.GetGenericType() ?? typeof(void)), result);
+            return NullableDataType(TaskResult(type, result), result);
         }
         if (type.IsFreeFormJson())
         {
@@ -1289,16 +1289,26 @@ public class TypescriptExporter : TypeExporter<Type>
         return TypeName(type);
     }
 
-    private static TypeUse Unwrap(TypeUse use)
+    private static TypeUse TaskResult(Type type, bool result)
     {
-        if (use.Type.IsTask())
+        if (!result)
         {
-            use = new TypeUse(use.Type.GetGenericType() ?? typeof(void));
+            throw new SchemaException(SchemaException.ErrorCode.UnsupportedType,
+                $"Cannot generate a JSON input schema for {type}. Tasks are supported as return types only. Supply a hand-authored schema.");
         }
+        return new TypeUse(type.GetGenericType() ?? typeof(void));
+    }
+
+    private static TypeUse Unwrap(TypeUse use, bool result = false)
+    {
         while (true)
         {
-            // Nullable collection structs can occur at any depth, including as map values.
             Type collection = use.Type;
+            if (collection.IsTask())
+            {
+                use = TaskResult(collection, result);
+                continue;
+            }
             if (collection.IsFreeFormJson() ||
                 !(collection.IsDictionary(out _, out var element) || collection.IsArrayLike(out element)))
             {
@@ -1318,7 +1328,7 @@ public class TypescriptExporter : TypeExporter<Type>
         type = use.Type;
         typeToExport = type;
         return !type.IsPrimitive &&
-               !use.IsNullable &&
+               !(type.IsValueType && use.IsNullable) &&
                !_nonExportTypes.Contains(type);
     }
 }

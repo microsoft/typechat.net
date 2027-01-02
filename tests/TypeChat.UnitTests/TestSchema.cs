@@ -330,6 +330,20 @@ public class TestSchema : TypeChatTest
         [DisallowNull] public int? Value { get; set; }
     }
 
+    public interface ITaskInput { bool Use(Task<string> value); }
+    public interface ITaskListInput { bool Use(List<Task<string>> values); }
+
+    [Theory]
+    [InlineData(typeof(ITaskInput))]
+    [InlineData(typeof(ITaskListInput))]
+    public void AutomaticSchemasDoNotAdvertiseTaskInputsAsTheirResults(Type type)
+    {
+        var error = Assert.Throws<SchemaException>(() => TypescriptExporter.GenerateAPI(type));
+        Assert.Equal(SchemaException.ErrorCode.UnsupportedType, error.Code);
+        Assert.Contains("Task", error.Message);
+        Assert.Contains("input", error.Message);
+    }
+
     [Fact]
     public void NullableValueTypeRespectsDisallowNullOnInput()
     {
@@ -908,6 +922,7 @@ public class TestSchema : TypeChatTest
     }
 
     public interface INames : IEnumerable<string?> { }
+    public interface ILines : IEnumerable<Line?> { }
     public interface ILookup<T> : IReadOnlyDictionary<int, T?> where T : class { }
     public interface ILists<T> : IEnumerable<List<T>?> { }
     public interface IMoreNames : INames { }
@@ -944,6 +959,37 @@ public class TestSchema : TypeChatTest
         Assert.Contains("MoreNames: (string | null)[];", schema);
         Assert.Contains("Tagged: ((string | null)[] | null)[];", schema);
         Assert.Contains("Values: Record<number, (string | null)[] | null>;", schema);
+    }
+
+    [Fact]
+    public void RetryInterfaceMetadataWhenTheAssemblyFileReturns()
+    {
+        var type = new RetryableInterface(typeof(ILines));
+        Assert.Throws<FileNotFoundException>(() => TypescriptExporter.GenerateSchema(type));
+        type.Available = true;
+        Assert.Contains("interface Line {", TypescriptExporter.GenerateSchema(type).Schema.Text);
+    }
+
+    // Simulate a missing path without modifying or locking an assembly used by other tests.
+    private sealed class RetryableInterface(Type type) : TypeDelegator(type)
+    {
+        public bool Available { get; set; }
+        public override Module Module => Available ? base.Module : new MissingModule();
+        public override int MetadataToken => typeImpl.MetadataToken;
+        public override Type[] GetGenericArguments() => typeImpl.GetGenericArguments();
+
+        private sealed class MissingModule : Module
+        {
+            public override string FullyQualifiedName { get; } = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        }
+    }
+
+    public sealed class NullableLines : List<Line?> { }
+
+    [Fact]
+    public void NullableReferenceElementsStillExportTheirRootDeclaration()
+    {
+        Assert.Contains("interface Line {", TypescriptExporter.GenerateSchema(typeof(NullableLines)).Schema.Text);
     }
 
     [Fact]
@@ -1100,6 +1146,61 @@ public class TestSchema : TypeChatTest
         Box<string?> Optional(Box<string?> box);
         Box<List<string?>> Nested(Box<List<string>> box);
         Box<string?[]> Arrays(Box<string[]> box);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GenericFlowAnnotationsOnThePropertyOverrideTheSuppliedArgument(bool allowNull)
+    {
+        // C# moves these attributes to accessors. Other emitters can put them on the property itself.
+        var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("FlowContracts"), AssemblyBuilderAccess.RunAndCollect);
+        var module = assembly.DefineDynamicModule("Flow");
+        var type = module.DefineType("FlowBox`1", TypeAttributes.Public);
+        var item = type.DefineGenericParameters("T")[0];
+        var field = type.DefineField("_value", item, FieldAttributes.Private);
+        var property = type.DefineProperty("Value", PropertyAttributes.None, item, null);
+        foreach (var annotation in new[] { allowNull ? typeof(AllowNullAttribute) : typeof(DisallowNullAttribute),
+            allowNull ? typeof(MaybeNullAttribute) : typeof(NotNullAttribute) })
+        {
+            property.SetCustomAttribute(new CustomAttributeBuilder(annotation.GetConstructor(Type.EmptyTypes), []));
+        }
+        const MethodAttributes access = MethodAttributes.Public | MethodAttributes.SpecialName | MethodAttributes.HideBySig;
+        var getter = type.DefineMethod("get_Value", access, item, Type.EmptyTypes);
+        var il = getter.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, field);
+        il.Emit(OpCodes.Ret);
+        property.SetGetMethod(getter);
+        var setter = type.DefineMethod("set_Value", access, typeof(void), [item]);
+        il = setter.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Stfld, field);
+        il.Emit(OpCodes.Ret);
+        property.SetSetMethod(setter);
+
+        var box = type.CreateType().MakeGenericType(typeof(string));
+        var api = module.DefineType("IFlow", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        var echo = api.DefineMethod("Echo", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, box, [box]);
+        var nullable = typeof(System.Runtime.CompilerServices.NullableAttribute).GetConstructor([typeof(byte[])]);
+        var annotationFlags = new CustomAttributeBuilder(nullable, [new byte[] { 1, allowNull ? (byte)1 : (byte)2 }]);
+        echo.DefineParameter(0, ParameterAttributes.None, null).SetCustomAttribute(annotationFlags);
+        echo.DefineParameter(1, ParameterAttributes.None, "box").SetCustomAttribute(annotationFlags);
+        var contract = api.CreateType();
+        string schema = TypescriptExporter.GenerateAPI(contract).Schema.Text;
+        Assert.Contains("Echo(box: FlowBox_String): FlowBox_String;", schema);
+        Assert.Contains(allowNull ? "Value?: string | null;" : "Value: string;", schema);
+        var parameter = contract.GetMethod("Echo").GetParameters()[0];
+        var json = JsonNode.Parse("""{"Value":null}""");
+        if (allowNull)
+        {
+            Assert.NotNull(Api.BindArgument(parameter, json));
+        }
+        else
+        {
+            Assert.Throws<ProgramException>(() => Api.BindArgument(parameter, json));
+        }
     }
 
     [Fact]

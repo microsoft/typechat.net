@@ -122,9 +122,10 @@ negative values and aliases. `EnumsAsLiterals` still uses the member names.
 The .NET 8 schema target combines nullable reference annotations on collection
 bases and intermediate interfaces with the supplied type arguments. Interface
 annotations are cached per type definition after a successful read from the
-matching assembly file. Failed reads can be retried. The cache does not keep
-collectible types alive. A declaration without a file retains reflection-visible
-annotations and those available on its base types.
+matching assembly file. A missing or inaccessible backing file raises a read
+error; export can be retried once the file is available. The cache does not
+keep collectible types alive. A dynamic or in-memory assembly without a file
+location retains reflection-visible annotations and those available on its base types.
 Both targets support nullable value types.
 Every line of a `[Comment]` description stays a comment in the generated schema.
 
@@ -313,6 +314,10 @@ methods. The synchronous interpreter rejects such calls before running any steps
 including when the call is nested. Synchronous methods on the same API still work.
 The expression-tree compiler resolves task results before using them. A plain
 `Task` can be a step but produces no value for `@ref` or a nested argument.
+Only return values are awaited. A JSON literal cannot supply a `Task` or
+`Task<T>` parameter. Automatic export raises `SchemaException` with code
+`UnsupportedType` for task-valued inputs. Supply a hand-authored schema for
+such an API or expose a method taking the underlying value instead.
 
 Typed object arguments distinguish an omitted member from an explicit `null`.
 For example, omitting `Memo` keeps its initializer, while `{"Memo":null}` clears
@@ -321,7 +326,9 @@ collection element, the program preserves public fields and uses the API's
 declared polymorphic result type to write the JSON discriminator, including
 when converting an element of a `JsonElement[]` argument. A reference
 embedded in a JSON object gets its own copy of a JSON node, including in untyped
-callbacks. Passing an already assignable node directly preserves its identity.
+callbacks. Object literals keep their source property order even when they mix
+references, calls and scalar values. Passing an already assignable node directly
+preserves its identity.
 
 Program calls require every argument position. The generated signature for
 `Save(Entry?[] entries)` asks for `Entry[]`, not `(Entry | null)[]`: a bare
