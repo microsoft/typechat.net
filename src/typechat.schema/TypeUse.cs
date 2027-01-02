@@ -3,6 +3,7 @@
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 #if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
@@ -22,10 +23,11 @@ internal sealed class TypeUseContext
             : member is PropertyInfo property ? _context.Create(property) : _context.Create((FieldInfo)member);
 #endif
 
-    public TypeUse Member(MemberInfo member, Type type, JsonPropertyInfo? input, bool read = false)
+    public TypeUse Member(TypeUse owner, MemberInfo member, Type type, JsonPropertyInfo? input, bool read = false)
     {
 #if NET6_0_OR_GREATER
-        return new TypeUse(GetNullability(member, input), read);
+        var info = GetNullability(member, input);
+        return owner.BindMember(member, input?.AssociatedParameter?.AttributeProvider as ParameterInfo, info, read);
 #else
         return new TypeUse(type);
 #endif
@@ -72,6 +74,43 @@ internal readonly struct TypeUse
         IsNullable = Type != type;
     }
 
+    // The outer nullability belongs at the use site. Only annotations inside
+    // the type arguments can change the declaration itself.
+    public bool SameArguments(TypeUse other)
+    {
+        if (Type != other.Type)
+        {
+            return false;
+        }
+#if NET6_0_OR_GREATER
+        int count = _arguments?.Length ?? 0;
+        if (count != (other._arguments?.Length ?? 0))
+        {
+            return false;
+        }
+        for (int i = 0; i < count; i++)
+        {
+            if (_arguments[i].IsNullable != other._arguments[i].IsNullable ||
+                !_arguments[i].SameArguments(other._arguments[i]))
+            {
+                return false;
+            }
+        }
+#endif
+        return true;
+    }
+
+    public TypeUse Base(Type parent)
+    {
+#if NET6_0_OR_GREATER
+        Type definition = Type.IsGenericType ? Type.GetGenericTypeDefinition() : Type;
+        int index = 0;
+        return new TypeUse(parent, definition.BaseType, _arguments, NullableFlags(definition.CustomAttributes), ref index);
+#else
+        return new TypeUse(parent);
+#endif
+    }
+
     public TypeUse Element(Type elementType)
     {
 #if NET6_0_OR_GREATER
@@ -91,7 +130,7 @@ internal readonly struct TypeUse
                 int index = 0;
                 if (use.Type.BaseType is { } parent && parent.GetInterfaces().Contains(contract))
                 {
-                    use = new TypeUse(parent, definition.BaseType, use._arguments, BaseFlags(definition), ref index);
+                    use = use.Base(parent);
                 }
                 else
                 {
@@ -174,10 +213,78 @@ internal readonly struct TypeUse
         }
     }
 
-    private static byte[] BaseFlags(Type definition)
+    private TypeUse(TypeUse bound, bool nullable)
+    {
+        Type = bound.Type;
+        IsNullable = nullable;
+        _arguments = bound._arguments;
+    }
+
+    public TypeUse BindMember(MemberInfo member, ParameterInfo? parameter, NullabilityInfo info, bool read)
+    {
+        var reflected = new TypeUse(info, read);
+        MemberInfo source = parameter?.Member ?? member;
+        if (source.DeclaringType is not { IsConstructedGenericType: true } declaring)
+        {
+            return reflected;
+        }
+        var owner = this;
+        while (owner.Type != declaring && owner.Type.BaseType is { } parent)
+        {
+            owner = owner.Base(parent);
+        }
+        if (owner.Type != declaring || owner._arguments is not { Length: > 0 })
+        {
+            return reflected;
+        }
+
+        // Reflection on Box<string>.Value cannot tell whether the caller supplied
+        // string or string?. Substitute the open member's T, retaining its own T?.
+        var definition = declaring.GetGenericTypeDefinition().GetMemberWithSameMetadataDefinitionAs(source);
+        Type shape = definition switch
+        {
+            PropertyInfo property => property.PropertyType,
+            FieldInfo field => field.FieldType,
+            ConstructorInfo ctor => ctor.GetParameters()[parameter.Position].ParameterType,
+            _ => throw new SchemaException($"Unsupported generic member {source}.")
+        };
+        if (!shape.ContainsGenericParameters)
+        {
+            return reflected;
+        }
+        var flags = NullableFlags(parameter?.CustomAttributes ?? member.CustomAttributes);
+        for (MemberInfo? scope = source; flags.Length == 0 && scope is not null; scope = scope.DeclaringType)
+        {
+            var context = scope.CustomAttributes.FirstOrDefault(a => a.AttributeType.FullName == typeof(NullableContextAttribute).FullName);
+            if (context?.ConstructorArguments[0].Value is byte flag)
+            {
+                flags = [flag];
+            }
+        }
+        int index = 0;
+        var bound = new TypeUse(info.Type, shape, owner._arguments, flags, ref index);
+        if (shape.IsGenericParameter)
+        {
+            var annotation = parameter;
+            if (annotation is null && member is PropertyInfo property)
+            {
+                annotation = read ? property.GetMethod?.ReturnParameter : property.SetMethod?.GetParameters().Last();
+            }
+            var attributes = annotation?.CustomAttributes ?? member.CustomAttributes;
+            if (!attributes.Any(a => read
+                ? a.AttributeType == typeof(NotNullAttribute) || a.AttributeType == typeof(MaybeNullAttribute)
+                : a.AttributeType == typeof(DisallowNullAttribute) || a.AttributeType == typeof(AllowNullAttribute)))
+            {
+                return bound;
+            }
+        }
+        return new TypeUse(bound, reflected.IsNullable);
+    }
+
+    private static byte[] NullableFlags(IEnumerable<CustomAttributeData> attributes)
     {
         // Older target frameworks embed their own copy of NullableAttribute.
-        var attribute = definition.CustomAttributes.FirstOrDefault(a => a.AttributeType.FullName == typeof(NullableAttribute).FullName);
+        var attribute = attributes.FirstOrDefault(a => a.AttributeType.FullName == typeof(NullableAttribute).FullName);
         return attribute?.ConstructorArguments[0].Value switch
         {
             byte flag => [flag],

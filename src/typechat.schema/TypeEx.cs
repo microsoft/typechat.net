@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 
 namespace Microsoft.TypeChat.Schema;
@@ -278,6 +279,22 @@ public static class TypeEx
     internal static Type? CollectionInterface(this Type type) =>
         DictionaryInterface(type) ?? FindGenericInterface(type, typeof(IEnumerable<>));
 
+    internal static bool IsImmutableCollection(this Type type)
+    {
+        if (!type.IsGenericType || type.Assembly != typeof(ImmutableArray<>).Assembly)
+        {
+            return false;
+        }
+        var definition = type.GetGenericTypeDefinition();
+        return definition == typeof(ImmutableArray<>) || definition == typeof(ImmutableList<>) ||
+            definition == typeof(ImmutableQueue<>) || definition == typeof(ImmutableStack<>) ||
+            definition == typeof(ImmutableHashSet<>) || definition == typeof(ImmutableSortedSet<>) ||
+            definition == typeof(ImmutableDictionary<,>) || definition == typeof(ImmutableSortedDictionary<,>) ||
+            definition == typeof(IImmutableList<>) || definition == typeof(IImmutableSet<>) ||
+            definition == typeof(IImmutableQueue<>) || definition == typeof(IImmutableStack<>) ||
+            definition == typeof(IImmutableDictionary<,>);
+    }
+
     private static bool IsDictionaryShaped(this Type type) =>
         DictionaryInterface(type) is not null || typeof(IDictionary).IsAssignableFrom(type);
 
@@ -340,6 +357,10 @@ public static class TypeEx
 
     internal static string GenerateInterfaceName(this Type type)
     {
+        if (type.IsArray)
+        {
+            return type.GetElementType().GenerateInterfaceName() + "Array";
+        }
         if (!type.IsGenericType)
         {
             return type.Name;
@@ -359,7 +380,7 @@ public static class TypeEx
 
     internal static StringBuilder CombineArgNames(this Type[] args, StringBuilder sb, string sep)
     {
-        var paramNames = from arg in args select arg.Name;
+        var paramNames = from arg in args select arg.GenerateInterfaceName();
         sb.AppendMultiple(sep, paramNames);
         return sb;
     }

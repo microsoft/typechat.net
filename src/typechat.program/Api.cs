@@ -287,9 +287,17 @@ public class Api
             }
             values.SetValue(value, i);
         }
+        var factory = CollectionFactory(collectionType, element) ??
+            throw new NotSupportedException($"Cannot construct {collectionType} from program results.");
+        return factory(values);
+    }
+
+    // Preflight may select a factory but must not invoke application code.
+    internal static Func<Array, object>? CollectionFactory(Type collectionType, Type element)
+    {
         if (collectionType.IsArray)
         {
-            return values;
+            return collectionType.GetArrayRank() == 1 ? values => values : null;
         }
         if (collectionType.IsInterface)
         {
@@ -304,29 +312,32 @@ public class Api
                 collectionType = set;
             }
         }
+        if (collectionType.IsAbstract || collectionType.IsArraySegment())
+        {
+            return null;
+        }
         Type enumerable = typeof(IEnumerable<>).MakeGenericType(element);
         if (collectionType.GetConstructor([enumerable]) is { } constructor)
         {
-            return constructor.Invoke([values]);
+            return values => constructor.Invoke([values]);
         }
         Type collection = typeof(ICollection<>).MakeGenericType(element);
         if (collection.IsAssignableFrom(collectionType) && ArgumentOptions.GetTypeInfo(collectionType).CreateObject is { } create)
         {
-            object result = create();
             var add = collection.GetMethod(nameof(ICollection<object>.Add));
-            foreach (var value in values)
+            return values =>
             {
-                add.Invoke(result, [value]);
-            }
-            return result;
+                object result = create();
+                foreach (var value in values)
+                {
+                    add.Invoke(result, [value]);
+                }
+                return result;
+            };
         }
         var wrapper = collectionType.GetConstructor([typeof(IList<>).MakeGenericType(element)]) ??
             collectionType.GetConstructor([typeof(System.Collections.ICollection)]);
-        if (wrapper is not null)
-        {
-            return wrapper.Invoke([values]);
-        }
-        throw new NotSupportedException($"Cannot construct {collectionType} from program results.");
+        return wrapper is null ? null : values => wrapper.Invoke([values]);
     }
 
     private void NotifyCall(string name, dynamic[] args, dynamic result)

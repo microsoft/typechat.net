@@ -97,6 +97,12 @@ earlier names stay valid. For example, if `Order` already names the result,
 `Export(typeof(Order))` or `ExportClass(typeof(Order))` adds `OrderInput` when
 the input differs. Call `Clear()` before starting a new schema with the same exporter.
 
+On .NET 8, generic members use the annotations at each declared use site.
+For example, given `record Box<T>(T Value)`, `Box<string?>` accepts a null
+`Value` and `Box<string>` does not. They have the same CLR type but receive
+distinct schema names. A bare `typeof(Box<string>)` carries no reference
+annotations for the type arguments.
+
 Non-inline vocabularies reserve their names before generated aliases. If a later
 export needs a name already in use, a suffix distinguishes the TypeScript declarations
 without changing the runtime vocabulary name. Both inline and aliased named
@@ -360,6 +366,10 @@ formats, dictionary values, nullability and built-in number handling.
 Known incompatible JSON shapes in object members and dictionary values fail
 before execution. An object literal needs a constructible contract, a registered
 concrete variant, a converter, or a member configured to populate an existing instance.
+The same construction check applies to list and dictionary literals. Collections
+containing calls or references use the program binder's factories instead.
+`JsonUnmappedMemberHandling.Disallow` rejects unknown names before any step runs;
+the selected discriminator and captured extension entries are not unknown names.
 When a result needs JSON conversion, the program checks the evaluated JSON
 against the receiving input contract before calling that method. This includes
 results embedded in objects and collections. Keys such as `@func` and `@ref`

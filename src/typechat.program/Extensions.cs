@@ -75,8 +75,42 @@ internal static class Extensions
         Scalar = String | Number | Boolean, Any = Scalar | Object | Array
     }
 
-    internal static bool CanConstruct(this JsonTypeInfo contract) =>
-        contract.CreateObject is not null || contract.ConstructorAttributeProvider is not null;
+    // ArraySegment<T> has a default factory but its ICollection<T>.Add always fails.
+    internal static bool IsArraySegment(this Type type) =>
+        type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ArraySegment<>);
+
+    internal static bool CanConstruct(this JsonTypeInfo contract)
+    {
+        if (contract.CreateObject is not null || contract.ConstructorAttributeProvider is not null)
+        {
+            return !contract.Type.IsArraySegment();
+        }
+        if (contract.Kind is not (JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary))
+        {
+            return false;
+        }
+
+        // These built-in converters materialize a different collection or use
+        // a range factory instead of exposing a parameterless CreateObject.
+        var type = contract.Type;
+        if (type.IsArray)
+        {
+            return type.GetArrayRank() == 1;
+        }
+        if (type.IsInterface)
+        {
+            if (type.IsDictionary(out var key, out var value) &&
+                type.IsAssignableFrom(typeof(Dictionary<,>).MakeGenericType(key, value)))
+            {
+                return true;
+            }
+            if (type.IsArrayLike(out var element) && type.IsAssignableFrom(typeof(List<>).MakeGenericType(element)))
+            {
+                return true;
+            }
+        }
+        return type.IsImmutableCollection();
+    }
 
     // Compare only known wire shapes. Runtime values and application converters
     // can supply information that isn't available before dispatch.
@@ -127,9 +161,12 @@ internal static class Extensions
                 }
                 return JsonShape.Object;
             case JsonTypeInfoKind.Dictionary:
-                return JsonShape.Object;
             case JsonTypeInfoKind.Enumerable:
-                return JsonShape.Array;
+                if (reading && !populate && !contract.CanConstruct())
+                {
+                    return JsonShape.None;
+                }
+                return contract.Kind == JsonTypeInfoKind.Dictionary ? JsonShape.Object : JsonShape.Array;
         }
         if (contract.Converter.GetType().Assembly != typeof(JsonSerializer).Assembly ||
             type.IsDefined(typeof(JsonConverterAttribute), inherit: false))

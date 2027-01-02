@@ -1,6 +1,7 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
 using System.Collections;
+using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.ComponentModel.DataAnnotations;
 using System.Reflection;
@@ -372,6 +373,83 @@ public class TestNullableProgram
         CheckExecution<IAssignableApi, bool>("""
             {"@steps":[{"@func":"Make"},{"@func":"ReadOnly","@args":[{"@ref":0},[{"@ref":0}]]}]}
             """, new Api<IAssignableApi>(new AssignableApi()), value => Assert.True(value));
+
+    public sealed class SizedList(int capacity) : List<int>(capacity) { }
+    public sealed class SizedMap(int capacity) : Dictionary<string, int>(capacity) { }
+    public sealed class ExistingCollections
+    {
+        [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
+        public SizedList Values { get; set; } = new(1);
+        [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
+        public SizedMap Map { get; } = new(1);
+    }
+
+    [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
+    [JsonDerivedType(typeof(KnownItem), "item")]
+    public abstract class TaggedItem { }
+
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    public sealed class KnownItem : TaggedItem
+    {
+        public int Id { get; set; }
+    }
+
+    public sealed class ContractApi
+    {
+        public int Start() => 1;
+        public int Values(SizedList items) => items.Count;
+        public int Segment(ArraySegment<int> items) => items.Count;
+        public int Map(SizedMap items) => items.Count;
+        public int Tagged(TaggedItem item) => ((KnownItem)item).Id;
+        public int Strict(TestSchema.Box<string> box) => box.Value.Length;
+        public TestSchema.Box<string?> Optional(TestSchema.Box<string?> box) => box;
+        public int Supported(ExistingCollections existing, ImmutableArray<int> values, IReadOnlyDictionary<string, int> map) =>
+            existing.Values[0] + existing.Map["x"] + values[0] + map["y"];
+    }
+
+    [Theory]
+    [InlineData("Values", "[1]")]
+    [InlineData("Values", """[{"@ref":0}]""")]
+    [InlineData("Segment", "[1]")]
+    [InlineData("Map", """{"a":1}""")]
+    [InlineData("Tagged", """{"kind":"item","Id":1,"extra":42}""")]
+    [InlineData("Strict", """{"Value":null}""")]
+    [InlineData("Strict", """{"Value":"ok","Items":[null]}""")]
+    [InlineData("Strict", """{"Value":"ok","Next":{"Value":null}}""")]
+    public async Task UnsupportedContractsFailBeforeEarlierCallsRun(string method, string argument)
+    {
+        var api = new Api<ContractApi>(new ContractApi());
+        int calls = 0;
+        api.CallCompleted += (_, _, _) => calls++;
+        using var program = Json.Parse<Program>($$"""
+            {"@steps":[{"@func":"Start"},{"@func":"{{method}}","@args":[{{argument}}]}]}
+            """);
+        Assert.False(new FunctionCallValidator<ContractApi>(api).ValidateProgram(program).Success);
+        Assert.False(new ProgramValidator<ContractApi>(api).ValidateProgram(program).Success);
+        Assert.Throws<ProgramException>(() => program.Run(api));
+        await Assert.ThrowsAsync<ProgramException>(() => program.RunAsync(api));
+        Assert.Throws<ProgramException>(() => CSharpProgramTranspiler.GenerateCode(program, api.Type));
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public Task PreflightPreservesPopulatedCollectionsFactoriesAndDiscriminators() =>
+        CheckExecution<ContractApi, int>("""
+            {"@steps":[{"@func":"Tagged","@args":[{"kind":"item","Id":1}]},
+                {"@func":"Supported","@args":[{"Values":[{"@ref":0}],"Map":{"x":2}},[3],{"y":4}]}]}
+            """, new Api<ContractApi>(new ContractApi()), total => Assert.Equal(10, total));
+
+    [Fact]
+    public Task GenericMembersUseTheReceivingArgumentsAnnotations() =>
+        CheckExecution<ContractApi, TestSchema.Box<string?>>("""
+            {"@steps":[{"@func":"Strict","@args":[{"Value":"ok","Note":null}]},
+                {"@func":"Optional","@args":[{"Value":null,"Items":[null],"Next":{"Value":null}}]}]}
+            """, new Api<ContractApi>(new ContractApi()), box =>
+        {
+            Assert.Null(box.Value);
+            Assert.Null(Assert.Single(box.Items));
+            Assert.Null(box.Next.Value);
+        });
 
     [Fact]
     public Task ArrayListPreservesCallsAndRepeatedReferences() =>

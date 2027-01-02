@@ -1087,6 +1087,35 @@ public class TestSchema : TypeChatTest
         Assert.False(lines.ContainsSubstring("interface", "string"));
     }
 
+    public sealed record Box<T>(T Value)
+    {
+        public List<T> Items { get; init; } = [];
+        public T? Note;
+        public Box<T>? Next { get; init; }
+    }
+
+    public interface IBoxApi
+    {
+        Box<string> Strict(Box<string> box);
+        Box<string?> Optional(Box<string?> box);
+        Box<List<string?>> Nested(Box<List<string>> box);
+        Box<string?[]> Arrays(Box<string[]> box);
+    }
+
+    [Fact]
+    public void GenericDeclarationsDistinguishNullableArgumentsIncludingRecursiveMembers()
+    {
+        string schema = TypescriptExporter.GenerateAPI(typeof(IBoxApi)).Schema.Text;
+        Assert.Contains("Strict(box: Box_String): Box_String;", schema);
+        Assert.Contains("Optional(box: Box_String2): Box_String2;", schema);
+        Assert.Contains("Nested(box: Box_List_String): Box_List_String2;", schema);
+        Assert.Contains("Arrays(box: Box_StringArray): Box_StringArray2;", schema);
+        Assert.Matches(@"interface Box_String\s*\{[^}]*Value: string;[^}]*Items: string\[\];[^}]*Next\?: Box_String \| null;", schema);
+        Assert.Matches(@"interface Box_String2\s*\{[^}]*Value\?: string \| null;[^}]*Items: \(string \| null\)\[\];[^}]*Next\?: Box_String2 \| null;", schema);
+        Assert.Matches(@"interface Box_String\s*\{[^}]*Note\?: string \| null;", schema);
+        Assert.Matches(@"interface Box_List_String2\s*\{[^}]*Value: \(string \| null\)\[\];", schema);
+    }
+
     [Fact]
     public void ExportGenerics()
     {

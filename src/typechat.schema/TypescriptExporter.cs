@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Microsoft. All rights reserved.
 
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
@@ -78,7 +79,7 @@ public class TypescriptExporter : TypeExporter<Type>
     private VocabCollection? _usedVocabs;
     private readonly VocabCollection _declaredVocabs = new();
     private readonly Dictionary<string, string> _vocabNames = new();
-    private readonly Dictionary<Type, ApiShape> _apiShapes = new();
+    private readonly Dictionary<Type, List<ApiShape>> _apiShapes = new();
     private readonly Dictionary<Type, string> _typeNames = new();
     private readonly HashSet<string> _reservedNames = new();
     private readonly HashSet<string> _emittedDeclarations = new();
@@ -191,9 +192,10 @@ public class TypescriptExporter : TypeExporter<Type>
     {
         ArgumentVerify.ThrowIfNull(type, nameof(type));
         // The CLR type may already have been written, but only as an API result.
-        if (_apiShapes.Count > 0 && (!_apiShapes.TryGetValue(Unwrap(type), out var shape) || !shape.Argument))
+        var use = Unwrap(new TypeUse(type));
+        if (FindShape(use)?.Argument != true)
         {
-            PrepareDeclarations([(type, false)], discoveredResults: false);
+            PrepareDeclarations([(use, false)], discoveredResults: false);
         }
     }
 
@@ -283,27 +285,42 @@ public class TypescriptExporter : TypeExporter<Type>
             ExportClassCore(baseClass);
         }
 
-        _apiShapes.TryGetValue(type, out var shape);
-        if (shape is null || shape.Argument)
+        if (_apiShapes.TryGetValue(type, out var shapes))
         {
-            ExportDeclaration(type, baseClass, result: false);
+            foreach (var shape in shapes)
+            {
+                ExportProjections(shape, baseClass);
+            }
         }
-        if (shape?.Result == true)
+        else
         {
-            ExportDeclaration(type, baseClass, result: true);
+            ExportDeclaration(new TypeUse(type), baseClass, result: false);
         }
         AddExported(type);
 
         if (IncludeSubclasses)
         {
-            AddPending(shape?.Subclasses ?? type.Subclasses());
+            AddPending(shapes?[0].Subclasses ?? type.Subclasses());
             AddPending(type.Implementors());
         }
     }
 
-    private void ExportDeclaration(Type type, Type? baseClass, bool result)
+    private void ExportProjections(ApiShape shape, Type? baseClass)
     {
-        string name = InterfaceName(type, result);
+        if (shape.Argument)
+        {
+            ExportDeclaration(shape.Use, baseClass, result: false);
+        }
+        if (shape.Result)
+        {
+            ExportDeclaration(shape.Use, baseClass, result: true);
+        }
+    }
+
+    private void ExportDeclaration(TypeUse use, Type? baseClass, bool result)
+    {
+        Type type = use.Type;
+        string name = InterfaceName(use, result);
         if (!_emittedDeclarations.Add(name))
         {
             return;
@@ -311,11 +328,11 @@ public class TypescriptExporter : TypeExporter<Type>
         ExportComments(type);
         if (Polymorphism(type) is { } options)
         {
-            ExportUnion(type, name, options, result);
+            ExportUnion(use, name, options, result);
             return;
         }
         var members = GetMembers(type, result);
-        string? baseClassName = baseClass is null ? null : InterfaceName(baseClass, result);
+        string? baseClassName = baseClass is null ? null : InterfaceName(use.Base(baseClass), result);
         if (baseClass is not null && (UsesTypeNameDiscriminator(baseClass) || ExtensionData(members) is not null))
         {
             // Neither a different literal $type nor an index signature widened
@@ -348,7 +365,7 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 ExportDiscriminator(type);
             }
-            ExportMembers(type, members, result);
+            ExportMembers(use, members, result);
 
             _writer.PopIndent();
         }
@@ -400,7 +417,7 @@ public class TypescriptExporter : TypeExporter<Type>
         var methods = type.GetMethods(MemberFlags);
         string name = TypeName(type);
         var parameters = methods.SelectMany(method => method.GetParameters().Append(method.ReturnParameter));
-        PrepareDeclarations(parameters.Select(p => (p.ParameterType, p.Position == -1)), discoveredResults: true);
+        PrepareDeclarations(parameters.Select(p => (_types.Parameter(p), p.Position == -1)), discoveredResults: true);
         ExportComments(type);
         _writer.BeginInterface(name);
         _writer.PushIndent();
@@ -491,8 +508,10 @@ public class TypescriptExporter : TypeExporter<Type>
         return this;
     }
 
-    private sealed class ApiShape(JsonTypeInfo contract, Type[] subclasses)
+    private sealed class ApiShape(TypeUse use, string name, JsonTypeInfo contract, Type[] subclasses)
     {
+        public TypeUse Use { get; } = use;
+        public string Name { get; } = name;
         public JsonTypeInfo Contract { get; } = contract;
         public Type[] Subclasses { get; } = subclasses;
         public bool Argument;
@@ -502,13 +521,18 @@ public class TypescriptExporter : TypeExporter<Type>
         public HashSet<ApiShape> Containers { get; } = new();
     }
 
-    private void PrepareDeclarations(IEnumerable<(Type Type, bool Result)> roots, bool discoveredResults)
+    private IEnumerable<ApiShape> Shapes => _apiShapes.Values.SelectMany(shapes => shapes);
+
+    private ApiShape? FindShape(TypeUse use) => _apiShapes.TryGetValue(use.Type, out var shapes)
+        ? shapes.FirstOrDefault(shape => shape.Use.SameArguments(use)) : null;
+
+    private void PrepareDeclarations(IEnumerable<(TypeUse Use, bool Result)> roots, bool discoveredResults)
     {
         var discovered = new Queue<Type>();
-        var pending = new Queue<(Type Type, bool Result, ApiShape? Container)>();
+        var pending = new Queue<(TypeUse Use, bool Result, ApiShape? Container)>();
         foreach (var root in roots)
         {
-            pending.Enqueue((root.Type, root.Result, null));
+            pending.Enqueue((root.Use, root.Result, null));
         }
         while (pending.Count > 0 || discovered.Count > 0)
         {
@@ -519,13 +543,13 @@ public class TypescriptExporter : TypeExporter<Type>
                 Type child = discovered.Dequeue();
                 if (!_apiShapes.ContainsKey(child))
                 {
-                    pending.Enqueue((child, discoveredResults, null));
+                    pending.Enqueue((new TypeUse(child), discoveredResults, null));
                 }
                 continue;
             }
             var (declared, result, container) = pending.Dequeue();
-            Type type = Unwrap(declared);
-            type = type.GetNullableValueType() ?? type;
+            TypeUse use = Unwrap(declared);
+            Type type = use.Type;
             if (type.IsFreeFormJson())
             {
                 TypeName(typeof(JsonElement));
@@ -536,26 +560,36 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 continue;
             }
-            if (!_apiShapes.TryGetValue(type, out var shape))
+            var shape = FindShape(use);
+            if (shape is null)
             {
                 string name = TypeName(type);
                 if (type.IsEnum)
                 {
                     continue;
                 }
-                var subclasses = IncludeSubclasses ? type.Subclasses().ToArray() : Array.Empty<Type>();
-                foreach (Type child in subclasses)
+                if (!_apiShapes.TryGetValue(type, out var shapes))
                 {
-                    discovered.Enqueue(child);
+                    var subclasses = IncludeSubclasses ? type.Subclasses().ToArray() : Array.Empty<Type>();
+                    foreach (Type child in subclasses)
+                    {
+                        discovered.Enqueue(child);
+                    }
+                    shape = new ApiShape(use, name, s_inputOptions.GetTypeInfo(type), subclasses);
+                    if (IsExported(type))
+                    {
+                        shape.Argument = true;
+                        shape.InputName = name;
+                    }
+                    _apiShapes.Add(type, [shape]);
                 }
-                shape = new ApiShape(s_inputOptions.GetTypeInfo(type), subclasses);
-                if (IsExported(type))
+                else
                 {
-                    // A standalone schema written before this API is an input.
-                    shape.Argument = true;
-                    shape.InputName = name;
+                    // Closed CLR types erase reference annotations: Box<string?>
+                    // and Box<string> share metadata but not their member contracts.
+                    shape = new ApiShape(use, AllocateName(name), shapes[0].Contract, shapes[0].Subclasses);
+                    shapes.Add(shape);
                 }
-                _apiShapes.Add(type, shape);
             }
             if (container is not null)
             {
@@ -571,7 +605,7 @@ public class TypescriptExporter : TypeExporter<Type>
             {
                 foreach (var variant in Variants(type, options, result))
                 {
-                    pending.Enqueue((variant.DerivedType, result, shape));
+                    pending.Enqueue((new TypeUse(variant.DerivedType), result, shape));
                 }
                 if (type.IsAbstract)
                 {
@@ -580,7 +614,7 @@ public class TypescriptExporter : TypeExporter<Type>
             }
             if (InterfaceBase(type) is { } parent)
             {
-                pending.Enqueue((parent, result, null));
+                pending.Enqueue((use.Base(parent), result, null));
             }
             foreach (var property in shape.Contract.Properties)
             {
@@ -591,7 +625,10 @@ public class TypescriptExporter : TypeExporter<Type>
                     {
                         VocabularyName(vocabName);
                     }
-                    pending.Enqueue((property.PropertyType, result, shape));
+                    var childUse = property.AttributeProvider is MemberInfo source
+                        ? _types.Member(use, source, property.PropertyType, result ? null : property, read: result)
+                        : new TypeUse(property.PropertyType);
+                    pending.Enqueue((childUse, result, shape));
                 }
             }
         }
@@ -599,13 +636,12 @@ public class TypescriptExporter : TypeExporter<Type>
         AllocateProjectionNames();
         // The pending queue deduplicates by CLR type. A later export can still
         // need the other projection of an already emitted type.
-        foreach (var shape in _apiShapes.Values)
+        foreach (var shape in Shapes)
         {
             Type declared = shape.Contract.Type;
-            if (IsExported(declared) && shape.Argument && shape.Result && shape.InputName != shape.ResultName)
+            if (IsExported(declared))
             {
-                ExportDeclaration(declared, InterfaceBase(declared), result: false);
-                ExportDeclaration(declared, InterfaceBase(declared), result: true);
+                ExportProjections(shape, InterfaceBase(declared));
             }
         }
     }
@@ -614,8 +650,8 @@ public class TypescriptExporter : TypeExporter<Type>
     {
         // Propagate differing child contracts through wrappers, including cycles.
         var split = new HashSet<ApiShape>();
-        var different = new Queue<ApiShape>(_apiShapes.Values.Where(shape =>
-            shape.Argument && shape.Result && !SameApiShape(shape.Contract)));
+        var different = new Queue<ApiShape>(Shapes.Where(shape =>
+            shape.Argument && shape.Result && !SameApiShape(shape)));
         while (different.Count > 0)
         {
             var shape = different.Dequeue();
@@ -630,9 +666,9 @@ public class TypescriptExporter : TypeExporter<Type>
 
         // Never rename a declaration referenced by a previous API. Reserve all
         // real type names before assigning suffixes to the extra projections.
-        foreach (var shape in _apiShapes.Values)
+        foreach (var shape in Shapes)
         {
-            string name = TypeName(shape.Contract.Type);
+            string name = shape.Name;
             if (shape.Result)
             {
                 shape.ResultName ??= split.Contains(shape) && shape.InputName is not null
@@ -645,8 +681,9 @@ public class TypescriptExporter : TypeExporter<Type>
         }
     }
 
-    private bool SameApiShape(JsonTypeInfo contract)
+    private bool SameApiShape(ApiShape shape)
     {
+        var contract = shape.Contract;
         if (Polymorphism(contract.Type) is { } options)
         {
             if (options.DerivedTypes.Any(d => d.TypeDiscriminator is null || d.DerivedType == contract.Type))
@@ -672,14 +709,14 @@ public class TypescriptExporter : TypeExporter<Type>
             if (property.IsExtensionData)
             {
                 // Even a non-nullable object dictionary can return a boxed JSON null.
-                if (!_types.Member(member, property.PropertyType, property).AllowsExtensionNull)
+                if (!_types.Member(shape.Use, member, property.PropertyType, property).AllowsExtensionNull)
                 {
                     return false;
                 }
                 continue;
             }
-            var (argument, inputOptional, inputNullable) = MemberShape(member, property.PropertyType, property, result: false);
-            var (result, outputOptional, outputNullable) = MemberShape(member, property.PropertyType, null, result: true);
+            var (argument, inputOptional, inputNullable) = MemberShape(shape.Use, member, property.PropertyType, property, result: false);
+            var (result, outputOptional, outputNullable) = MemberShape(shape.Use, member, property.PropertyType, null, result: true);
             if (inputOptional != outputOptional || inputNullable != outputNullable)
             {
                 return false;
@@ -694,7 +731,7 @@ public class TypescriptExporter : TypeExporter<Type>
                     return false;
                 }
             }
-            if (argument.Type == typeof(JsonValue))
+            if (argument.Type == typeof(JsonValue) || !argument.SameArguments(result))
             {
                 return false;
             }
@@ -706,8 +743,8 @@ public class TypescriptExporter : TypeExporter<Type>
         property.Get is not null && property.AttributeProvider is MemberInfo member &&
         member.GetCustomAttribute<JsonIgnoreAttribute>()?.Condition != JsonIgnoreCondition.WhenWriting;
 
-    private JsonTypeInfo Contract(Type type) => _apiShapes.TryGetValue(type, out var shape)
-        ? shape.Contract : s_inputOptions.GetTypeInfo(type);
+    private JsonTypeInfo Contract(Type type) => _apiShapes.TryGetValue(type, out var shapes)
+        ? shapes[0].Contract : s_inputOptions.GetTypeInfo(type);
 
     private Dictionary<MemberInfo, JsonPropertyInfo?>? GetMembers(Type type, bool result)
     {
@@ -751,7 +788,21 @@ public class TypescriptExporter : TypeExporter<Type>
             return false;
         }
         JsonTypeInfo target = contract.Options.GetTypeInfo(property.PropertyType);
-        return target.Kind == JsonTypeInfoKind.Object || target.CreateObject is not null;
+        if (target.Kind == JsonTypeInfoKind.Object || target.CreateObject is not null)
+        {
+            return true;
+        }
+        // An existing mutable collection does not need a creation delegate.
+        Type type = target.Type;
+        if (target.Kind is not (JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary) ||
+            type.IsArray || type.IsImmutableCollection() ||
+            (type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(ReadOnlyCollection<>) ||
+                type.GetGenericTypeDefinition() == typeof(ReadOnlyDictionary<,>))))
+        {
+            return false;
+        }
+        return typeof(IList).IsAssignableFrom(type) || typeof(IDictionary).IsAssignableFrom(type) ||
+            type.GetInterfaces().Any(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(ICollection<>));
     }
 
     private bool CanInheritInput(MemberInfo member, JsonPropertyInfo? input, JsonPropertyInfo? inherited)
@@ -789,15 +840,16 @@ public class TypescriptExporter : TypeExporter<Type>
     private static JsonPropertyInfo? ExtensionData(Dictionary<MemberInfo, JsonPropertyInfo?>? members) =>
         members?.Values.FirstOrDefault(p => p?.IsExtensionData == true);
 
-    private void ExportMembers(Type type, Dictionary<MemberInfo, JsonPropertyInfo?>? inputs, bool result)
+    private void ExportMembers(TypeUse owner, Dictionary<MemberInfo, JsonPropertyInfo?>? inputs, bool result)
     {
+        Type type = owner.Type;
         List<string>? indexTypes = null;
         bool allowExtensionNull = false;
         var extension = ExtensionData(inputs);
         if (extension?.AttributeProvider is MemberInfo storage)
         {
             indexTypes = [JsonDataType(typeof(JsonElement), argument: false)];
-            allowExtensionNull = result || _types.Member(storage, extension.PropertyType, extension).AllowsExtensionNull;
+            allowExtensionNull = result || _types.Member(owner, storage, extension.PropertyType, extension).AllowsExtensionNull;
             if (allowExtensionNull)
             {
                 indexTypes.Add("null");
@@ -813,11 +865,11 @@ public class TypescriptExporter : TypeExporter<Type>
             }
             if (member is PropertyInfo property && !property.IsAbstract())
             {
-                ExportVariable(property, property.PropertyType, inputs?[member], result, indexTypes);
+                ExportVariable(owner, property, property.PropertyType, inputs?[member], result, indexTypes);
             }
             else if (member is FieldInfo field)
             {
-                ExportVariable(field, field.FieldType, inputs?[member], result, indexTypes);
+                ExportVariable(owner, field, field.FieldType, inputs?[member], result, indexTypes);
             }
         }
         if (indexTypes is not null)
@@ -869,9 +921,9 @@ public class TypescriptExporter : TypeExporter<Type>
     }
 
     private (TypeUse Use, bool Optional, bool Nullable) MemberShape(
-        MemberInfo member, Type type, JsonPropertyInfo? input, bool result)
+        TypeUse owner, MemberInfo member, Type type, JsonPropertyInfo? input, bool result)
     {
-        var variable = _types.Member(member, type, input, read: result);
+        var variable = _types.Member(owner, member, type, input, read: result);
         if (result)
         {
             bool nullable = variable.AllowsJsonNull(result: true);
@@ -892,9 +944,9 @@ public class TypescriptExporter : TypeExporter<Type>
         return (variable, optional, allowsNull && (input is null || CanAssign(input)));
     }
 
-    private void ExportVariable(MemberInfo member, Type type, JsonPropertyInfo? input, bool result, List<string>? indexTypes)
+    private void ExportVariable(TypeUse owner, MemberInfo member, Type type, JsonPropertyInfo? input, bool result, List<string>? indexTypes)
     {
-        var (variable, optional, nullable) = MemberShape(member, type, input, result);
+        var (variable, optional, nullable) = MemberShape(owner, member, type, input, result);
         ExportComments(member, optional, result);
         _writer.SOL().Name(PropertyKey(member.PropertyName()), optional).Colon().Space();
         if (!variable.Type.IsString() || !ExportJsonVocab(member))
@@ -1028,8 +1080,9 @@ public class TypescriptExporter : TypeExporter<Type>
     private static IEnumerable<JsonDerivedType> Variants(Type type, JsonPolymorphismOptions options, bool result) =>
         options.DerivedTypes.Where(d => d.DerivedType != type && (result || d.TypeDiscriminator is not null));
 
-    private void ExportUnion(Type type, string name, JsonPolymorphismOptions options, bool result)
+    private void ExportUnion(TypeUse use, string name, JsonPolymorphismOptions options, bool result)
     {
+        Type type = use.Type;
         string key = PropertyKey(options.TypeDiscriminatorPropertyName);
         if (IncludeComments && PolymorphismSettings.IncludeComment && options.DerivedTypes.Any(d => d.TypeDiscriminator is not null))
         {
@@ -1041,7 +1094,7 @@ public class TypescriptExporter : TypeExporter<Type>
         {
             // A concrete base accepts an untagged value even if it also registers itself.
             object? id = options.DerivedTypes.FirstOrDefault(d => d.DerivedType == type).TypeDiscriminator;
-            ExportConcreteVariant(type, key, id, result, optional: !result);
+            ExportConcreteVariant(use, key, id, result, optional: !result);
             hasVariant = true;
         }
         foreach (var variant in Variants(type, options, result))
@@ -1049,7 +1102,7 @@ public class TypescriptExporter : TypeExporter<Type>
             if (Polymorphism(variant.DerivedType) is not null)
             {
                 // The outer contract selects the concrete type, not its own tagged union.
-                ExportConcreteVariant(variant.DerivedType, key, variant.TypeDiscriminator, result, optional: false);
+                ExportConcreteVariant(new TypeUse(variant.DerivedType), key, variant.TypeDiscriminator, result, optional: false);
             }
             else
             {
@@ -1070,9 +1123,9 @@ public class TypescriptExporter : TypeExporter<Type>
         _writer.PopIndent().EOS();
     }
 
-    private void ExportConcreteVariant(Type type, string key, object? id, bool result, bool optional)
+    private void ExportConcreteVariant(TypeUse use, string key, object? id, bool result, bool optional)
     {
-        var members = GetMembers(type, result);
+        var members = GetMembers(use.Type, result);
         bool optionalTag = optional || id is null;
         _writer.EOL().SOL().Or().Space().StartBlock().PushIndent();
         _writer.SOL().Variable(key, id is null ? "never" : JsonSerializer.Serialize(id), nullable: optionalTag).EOL();
@@ -1082,7 +1135,7 @@ public class TypescriptExporter : TypeExporter<Type>
             // which is not a JSON extension value.
             _writer.PopIndent().SOL().RBrace().Append(" & ").StartBlock().PushIndent();
         }
-        ExportMembers(type, members, result);
+        ExportMembers(use, members, result);
         _writer.PopIndent().SOL().RBrace();
     }
 
@@ -1176,7 +1229,7 @@ public class TypescriptExporter : TypeExporter<Type>
         }
         if (string.IsNullOrEmpty(typeName))
         {
-            typeName = InterfaceName(type, result, useMapper: false);
+            typeName = InterfaceName(use, result, useMapper: false);
             AddPending(type);
         }
         return typeName;
@@ -1220,48 +1273,52 @@ public class TypescriptExporter : TypeExporter<Type>
         return name;
     }
 
-    private string InterfaceName(Type type, bool result, bool useMapper = true)
+    private string InterfaceName(Type type, bool result) => InterfaceName(new TypeUse(type), result);
+
+    private string InterfaceName(TypeUse use, bool result, bool useMapper = true)
     {
+        Type type = use.Type;
         if (useMapper && TypeNameMapper?.Invoke(type) is { } mapped)
         {
             return mapped;
         }
-        if (_apiShapes.TryGetValue(type, out var shape))
+        if (FindShape(use) is { } shape)
         {
-            return (result ? shape.ResultName : shape.InputName) ?? TypeName(type);
+            return (result ? shape.ResultName : shape.InputName) ?? shape.Name;
         }
         return TypeName(type);
     }
 
-    private static Type Unwrap(Type type)
+    private static TypeUse Unwrap(TypeUse use)
     {
-        if (type.IsTask())
+        if (use.Type.IsTask())
         {
-            type = type.GetGenericType() ?? typeof(void);
+            use = new TypeUse(use.Type.GetGenericType() ?? typeof(void));
         }
         while (true)
         {
             // Nullable collection structs can occur at any depth, including as map values.
-            Type collection = type.GetNullableValueType() ?? type;
+            Type collection = use.Type;
             if (collection.IsFreeFormJson() ||
                 !(collection.IsDictionary(out _, out var element) || collection.IsArrayLike(out element)))
             {
-                return type;
+                return use;
             }
-            if (element == type)
+            use = use.Element(element);
+            if (use.Type == collection)
             {
-                throw new SchemaException($"Cannot unwrap a self-referential collection of type {type}.");
+                throw new SchemaException($"Cannot unwrap a self-referential collection of type {collection}.");
             }
-            type = element;
         }
     }
 
     protected override bool ShouldExport(Type type, out Type typeToExport)
     {
-        type = Unwrap(type);
+        var use = Unwrap(new TypeUse(type));
+        type = use.Type;
         typeToExport = type;
         return !type.IsPrimitive &&
-               !type.IsNullableValueType() &&
+               !use.IsNullable &&
                !_nonExportTypes.Contains(type);
     }
 }

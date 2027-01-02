@@ -265,6 +265,17 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
             CheckScalar(expression, type, path, null);
             return;
         }
+        if (!populate && contract.Kind is JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary)
+        {
+            bool supported = kind == InputKind.ArgumentLiteral &&
+                type.BindingFor(expression, out var itemType) == ArgumentBinding.Collection
+                ? type.IsAssignableFrom(typeof(object[])) || Api.CollectionFactory(type, itemType) is not null
+                : contract.CanConstruct();
+            if (!supported)
+            {
+                throw Mismatch(type, path);
+            }
+        }
         if (expression is ArrayExpr array && type.IsArrayLike(out Type element))
         {
             CheckItems(array, target, element, path, kind, numberHandling ?? contract.NumberHandling);
@@ -299,7 +310,8 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
             throw new ProgramException(ProgramException.ErrorCode.TypeMismatch,
                 $"Cannot construct {resolved.Type.Name} from JSON at {path}.");
         }
-        CheckMembers(obj, resolved, path, kind);
+        CheckMembers(obj, resolved, resolved.Type == type ? target : new TypeUse(resolved.Type),
+            path, kind, contract.PolymorphismOptions?.TypeDiscriminatorPropertyName);
     }
 
     private static void CheckKeys(ObjectExpr obj, Type keyType, string path)
@@ -349,7 +361,8 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
         }
     }
 
-    private void CheckMembers(ObjectExpr obj, JsonTypeInfo contract, string path, InputKind kind)
+    private void CheckMembers(ObjectExpr obj, JsonTypeInfo contract, TypeUse owner,
+        string path, InputKind kind, string? discriminator)
     {
         bool? allowExtensionNull = null;
         foreach (var property in contract.Properties)
@@ -357,7 +370,7 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
             if (property.IsExtensionData && property.AttributeProvider is MemberInfo storage &&
                 TypescriptExporter.IsInput(property, contract))
             {
-                allowExtensionNull = _types.Member(storage, property.PropertyType, property).AllowsExtensionNull;
+                allowExtensionNull = _types.Member(owner, storage, property.PropertyType, property).AllowsExtensionNull;
             }
             if (property.IsRequired && !obj.Value.ContainsKey(property.Name))
             {
@@ -367,6 +380,10 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
         }
         foreach (var pair in obj.Value)
         {
+            if (pair.Key == discriminator)
+            {
+                continue; // ResolveContract already consumed this metadata.
+            }
             string memberPath = $"{path}.{pair.Key}";
             // Extension entries are siblings of the named properties, even
             // when the key happens to match the storage member's own name.
@@ -378,6 +395,11 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
                     throw InvalidNull(memberPath);
                 }
                 continue;
+            }
+            if (property is null &&
+                (contract.UnmappedMemberHandling ?? contract.Options.UnmappedMemberHandling) == JsonUnmappedMemberHandling.Disallow)
+            {
+                throw new ProgramException(ProgramException.ErrorCode.TypeMismatch, $"Unknown member {memberPath}.");
             }
             if (property?.AttributeProvider is not MemberInfo member || !TypescriptExporter.IsInput(property, contract))
             {
@@ -392,7 +414,7 @@ internal sealed class ArgumentLiteralValidator(ApiTypeInfo? api, bool allowAsync
                 }
                 continue;
             }
-            var input = _types.Member(member, property.PropertyType, property);
+            var input = _types.Member(owner, member, property.PropertyType, property);
             if (pair.Value is ValueExpr { ValueType: JsonValueKind.Null })
             {
                 if (!TypescriptExporter.CanAssign(property) || !input.AllowsNull(member))
